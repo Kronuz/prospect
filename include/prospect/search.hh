@@ -846,12 +846,16 @@ private:
 	std::vector<term_scorer*> terms_;  // every child when all are terms, else empty
 };
 
-// Documents any child matches; score = sum of the matching children's scores.
+// Documents at least `need` children match (1: any, the OR; all of them: the AND's documents);
+// score = sum of the matching children's scores (docs/mechanisms/query-operators.md).
 class disjunction_scorer final : public scorer {
 public:
 	// Clauses ordered by bound, lowest first, for the MaxScore partition; their scores sum
-	// in the given order, so a document scores the same in every segment.
-	explicit disjunction_scorer(std::vector<scorer_ptr> children) : rank_(children.size()), parts_(children.size()) {
+	// in the given order, so a document scores the same in every segment. Throws
+	// std::invalid_argument unless 1 <= need <= the children's count (or need is 1).
+	explicit disjunction_scorer(std::vector<scorer_ptr> children, std::size_t need = 1)
+		: rank_(children.size()), parts_(children.size()), lazy_(children.size(), 0), tail_(children.size(), 0), need_(need) {
+		if (need == 0 || (need > 1 && need > children.size())) { throw std::invalid_argument("prospect: a disjunction needs 1 to n matching clauses"); }
 		std::vector<std::size_t> by_bound(children.size());
 		for (std::size_t i = 0; i < by_bound.size(); ++i) { by_bound[i] = i; }
 		std::stable_sort(by_bound.begin(), by_bound.end(), [&](std::size_t a, std::size_t b) { return children[a]->max_score_total() < children[b]->max_score_total(); });
@@ -864,25 +868,39 @@ public:
 			bound_ += c->max_score_total();
 		}
 		essential_from_ = 0;
+		if (need_ > 1) {
+			// The need - 1 costliest clauses (the tail): any need clauses include one of the
+			// others, so candidates come from the others and the tail is probed per candidate.
+			std::vector<std::size_t> by_cost(children_.size());
+			for (std::size_t i = 0; i < by_cost.size(); ++i) { by_cost[i] = i; }
+			std::stable_sort(by_cost.begin(), by_cost.end(), [&](std::size_t a, std::size_t b) { return children_[a]->cost() > children_[b]->cost(); });
+			for (std::size_t k = 0; k + 1 < need_; ++k) {
+				tail_[by_cost[k]] = lazy_[by_cost[k]] = 1;
+				tail_cost_ += children_[by_cost[k]]->cost();
+			}
+			lazy_count_ = need_ - 1;
+			planes_ = std::size_t(std::bit_width(children_.size()));
+		}
 	}
 
 	// MaxScore: the lowest-bound clauses whose bounds sum to at most `s` cannot produce a
-	// competitive document alone, so candidates come only from the rest ("essential").
+	// competitive document alone, so candidates come only from the rest ("essential"); the
+	// others are lazy, positioned on demand. With need > 1 the tail stays lazy instead until
+	// the bound prefix costs more.
 	void set_min_competitive_score(double s) override {
 		double sum = 0;
 		std::size_t from = 0;
 		while (from < children_.size() && sum_upper(sum + children_[from]->max_score_total(), from + 1) <= s) { sum += children_[from++]->max_score_total(); }
-		const bool was_linear = started_ && linear();
-		if (from > essential_from_ && started_) {
-			// Drop newly non-essential clauses from the candidate heap.
-			std::erase_if(heap_, [&](const entry& e) { return e.second < from; });
-			std::make_heap(heap_.begin(), heap_.end(), later);
+		if (from <= essential_from_) { return; }
+		essential_from_ = from;
+		if (need_ > 1) {
+			std::uint64_t prefix_cost = 0;
+			for (std::size_t i = 0; i < from; ++i) { prefix_cost += children_[i]->cost(); }
+			if (prefix_cost <= tail_cost_) { return; }
 		}
-		essential_from_ = std::max(essential_from_, from);
-		if (was_linear && !linear()) {
-			// Leaving linear mode: the essential clauses enter the heap where they stand.
-			for (std::size_t i = essential_from_; i < children_.size(); ++i) { heap_push(i, children_[i]->doc()); }
-		}
+		for (std::size_t i = 0; i < children_.size(); ++i) { lazy_[i] = i < from; }
+		lazy_count_ = from;
+		if (started_) { rebuild_heap(); }
 	}
 
 	double current_bound() override {
@@ -890,8 +908,8 @@ public:
 		for (auto& c : children_) {
 			if (c->doc() == doc_) { b += c->max_score_total(); }
 		}
-		// Non-essential clauses may match without being positioned yet.
-		for (std::size_t i = 0; i < essential_from_; ++i) { b += children_[i]->doc() == doc_ ? 0 : children_[i]->max_score_total(); }
+		// Lazy clauses may match without being positioned yet.
+		for (std::size_t i = 0; i < children_.size(); ++i) { b += !lazy_[i] || children_[i]->doc() == doc_ ? 0 : children_[i]->max_score_total(); }
 		return b;
 	}
 	ordinal_t doc() const noexcept override { return doc_; }
@@ -903,7 +921,7 @@ public:
 		} else {
 			advance_matching(doc_ + 1);
 		}
-		return doc_ = heap_.empty() ? no_more_docs : heap_.front().first;
+		return doc_ = settle();
 	}
 	ordinal_t advance(ordinal_t t) override {
 		if (linear()) { return advance_linear(t); }
@@ -913,13 +931,13 @@ public:
 		} else {
 			advance_matching(t);
 		}
-		return doc_ = heap_.empty() ? no_more_docs : heap_.front().first;
+		return doc_ = settle();
 	}
 	std::uint64_t cost() const noexcept override { return cost_; }
 	double score() override {
 		for (std::size_t i = 0; i < children_.size(); ++i) {
 			auto& c = children_[i];
-			if (i < essential_from_ && c->doc() < doc_) { c->advance(doc_); }  // non-essential: positioned on demand
+			if (lazy_[i] && c->doc() < doc_) { c->advance(doc_); }  // positioned on demand
 			parts_[rank_[i]] = c->doc() == doc_ ? c->score() : 0.0;
 		}
 		return sum_parts();
@@ -931,7 +949,9 @@ public:
 	}
 	ordinal_t block_end(ordinal_t t) override {
 		ordinal_t e = no_more_docs;
-		for (std::size_t i = essential_from_; i < children_.size(); ++i) { e = std::min(e, children_[i]->block_end(t)); }
+		for (std::size_t i = 0; i < children_.size(); ++i) {
+			if (!lazy_[i]) { e = std::min(e, children_[i]->block_end(t)); }
+		}
 		return e;
 	}
 	double max_score_total() const noexcept override { return bound_; }
@@ -946,15 +966,21 @@ public:
 	// One window's buffers: scores per clause, bounds, the clause order, the match bits.
 	struct window_buffers {
 		static constexpr ordinal_t window = 4096;
-		explicit window_buffers(std::size_t clauses) : acc(clauses * window, 0.0), bound(clauses), below(clauses + 1), order(clauses) {}
+		// counted: need > 1, which keeps each clause's own match bits too.
+		window_buffers(std::size_t clauses, bool counted) : acc(clauses * window, 0.0), bound(clauses), below(clauses + 1), order(clauses), own(counted ? clauses * (window / 64) : 0) {}
 		std::vector<double> acc, bound, below;
 		std::vector<std::size_t> order;
+		std::vector<std::uint64_t> own;
 		std::uint64_t bits[window / 64];
 	};
+	// Counted: need > 1, so each document counts its clauses.
+	template <bool Counted>
 	bool collect_window(top_collector& c, bool count_here, ordinal_t& window_min, window_buffers& buf);
 	bool counts_apart() const noexcept override { return true; }
-	// A match scores the sum of its clauses' non-negative scores, at least any one's (F13).
+	// A match scores the sum of its clauses' non-negative scores, at least any one's (F13). With
+	// need > 1 a clause's documents need not match, so its seed says nothing.
 	double seed(std::size_t k) override {
+		if (need_ > 1) { return 0.0; }
 		double s = 0.0;
 		for (const auto& c : children_) { s = std::max(s, c->seed(k)); }
 		return s;
@@ -965,25 +991,29 @@ public:
 		for (std::size_t i = 0; i < children_.size(); ++i) {
 			if (auto f = children_[i]->fresh()) { kids[rank_[i]] = std::move(f); } else { return nullptr; }
 		}
-		return std::make_unique<disjunction_scorer>(std::move(kids));
+		return std::make_unique<disjunction_scorer>(std::move(kids), need_);
 	}
 
-	// Each child fills its own matches (positioning non-essential ones first).
+	// Each child fills its own matches (positioning lazy ones first); with need > 1 they add
+	// into bit-plane counters instead, and the documents counting need or more are set.
 	void fill(ordinal_t base, ordinal_t end, std::uint64_t* bits) override {
+		if (need_ > 1) {
+			fill_counted(base, end, bits);
+			return;
+		}
 		for (std::size_t i = 0; i < children_.size(); ++i) {
 			auto& c = children_[i];
 			if (c->doc() < base || (!started_)) { c->advance(base); }
 			if (c->doc() < end) { c->fill(base, end, bits); }
 		}
 		started_ = true;
-		heap_.clear();
-		for (std::size_t i = essential_from_; i < children_.size(); ++i) { heap_push(i, children_[i]->doc()); }
+		rebuild_heap();
 		doc_ = heap_.empty() ? no_more_docs : heap_.front().first;
 	}
 
 private:
-	// A few clauses with no MaxScore split advance directly to the minimum, without a heap.
-	bool linear() const noexcept { return children_.size() <= 4 && essential_from_ == 0 && heap_.empty(); }
+	// A few clauses with no lazy ones advance directly to the minimum, without a heap.
+	bool linear() const noexcept { return children_.size() <= 4 && lazy_count_ == 0 && heap_.empty(); }
 	ordinal_t advance_linear(ordinal_t t) {
 		ordinal_t d = no_more_docs;
 		for (auto& c : children_) {
@@ -997,7 +1027,7 @@ private:
 	using entry = std::pair<ordinal_t, std::size_t>;
 	static bool later(const entry& a, const entry& b) noexcept { return a.first > b.first; }
 	void heap_push(std::size_t i, ordinal_t d) {
-		if (d == no_more_docs || i < essential_from_) { return; }
+		if (d == no_more_docs || lazy_[i]) { return; }
 		heap_.push_back({d, i});
 		std::push_heap(heap_.begin(), heap_.end(), later);
 	}
@@ -1008,6 +1038,83 @@ private:
 			heap_.pop_back();
 			heap_push(i, children_[i]->advance(t));
 		}
+	}
+	// The heap after the lazy set changed or the children moved: every other clause where it
+	// stands, one behind the current document (lazy until now) moved up to it first.
+	void rebuild_heap() {
+		heap_.clear();
+		for (std::size_t i = 0; i < children_.size(); ++i) {
+			if (lazy_[i]) { continue; }
+			if (children_[i]->doc() < doc_) { children_[i]->advance(doc_); }
+			heap_push(i, children_[i]->doc());
+		}
+	}
+	// The first candidate holding need clauses: the heap's first, with need 1.
+	ordinal_t settle() {
+		while (!heap_.empty()) {
+			const ordinal_t d = heap_.front().first;
+			if (need_ == 1 || holds_enough(d)) { return d; }
+			advance_matching(d + 1);
+		}
+		return no_more_docs;
+	}
+	// Whether d, the heap's first, holds need clauses: the candidates on it, then lazy clauses
+	// probed while they can still make up the count.
+	bool holds_enough(ordinal_t d) {
+		std::size_t held = 0;
+		for (const auto& e : heap_) { held += e.first == d; }
+		std::size_t left = lazy_count_;
+		for (std::size_t i = 0; i < children_.size() && held < need_; ++i) {
+			if (!lazy_[i]) { continue; }
+			if (held + left < need_) { return false; }
+			--left;
+			auto& c = children_[i];
+			if (c->doc() < d) { c->advance(d); }
+			held += c->doc() == d;
+		}
+		return held >= need_;
+	}
+	// fill with need > 1: plane p holds bit p of each document's clause count.
+	void fill_counted(ordinal_t base, ordinal_t end, std::uint64_t* bits) {
+		constexpr std::size_t W = window_ordinals / 64;
+		const std::size_t words = std::size_t(end - base + 63) / 64;
+		const ordinal_t from = started_ && doc_ > base ? doc_ : base;  // matches before doc() are not this fill's
+		counts_.assign(planes_ * W, 0);
+		std::uint64_t one[W];
+		for (auto& c : children_) {
+			if (c->doc() < base || !started_) { c->advance(base); }
+			if (c->doc() >= end) { continue; }
+			std::fill(one, one + words, 0);
+			c->fill(base, end, one);
+			for (std::size_t w = 0; w < words; ++w) {
+				for (std::uint64_t carry = one[w], p = 0; carry; ++p) {
+					std::uint64_t& v = counts_[p * W + w];
+					const std::uint64_t next = v & carry;
+					v ^= carry;
+					carry = next;
+				}
+			}
+		}
+		for (std::size_t w = 0; w < words; ++w) {
+			// count >= need, compared from the top plane down.
+			std::uint64_t greater = 0, equal = ~std::uint64_t(0);
+			for (std::size_t p = planes_; p-- > 0;) {
+				const std::uint64_t v = counts_[p * W + w];
+				if ((need_ >> p) & 1) {
+					equal &= v;
+				} else {
+					greater |= equal & v;
+					equal &= ~v;
+				}
+			}
+			std::uint64_t ge = greater | equal;
+			const ordinal_t lo = base + ordinal_t(w * 64);
+			if (from > lo) { ge &= from - lo >= 64 ? 0 : ~std::uint64_t(0) << (from - lo); }
+			bits[w] |= ge;
+		}
+		started_ = true;
+		rebuild_heap();
+		doc_ = settle();
 	}
 
 	double sum_parts() const noexcept {
@@ -1020,10 +1127,15 @@ private:
 	std::vector<std::size_t> rank_;  // each child's position in the given order
 	std::vector<double> parts_;      // the current document's scores, in the given order
 	std::vector<entry> heap_;
+	std::vector<std::uint8_t> lazy_;  // clauses outside the heap, positioned on demand
+	std::vector<std::uint8_t> tail_;  // need > 1: the need - 1 costliest clauses
+	std::vector<std::uint64_t> counts_;  // fill_counted's bit planes
 	ordinal_t doc_ = 0;
-	std::uint64_t cost_ = 0;
+	std::uint64_t cost_ = 0, tail_cost_ = 0;
 	double bound_ = 0;
-	std::size_t essential_from_ = 0;
+	std::size_t essential_from_ = 0;  // the MaxScore prefix by bound
+	std::size_t lazy_count_ = 0;
+	std::size_t need_ = 1, planes_ = 0;
 	bool started_ = false;
 };
 
@@ -1681,17 +1793,25 @@ inline task::task<bool> disjunction_scorer::collect_top_k(top_collector& c, slic
 		}
 	}
 	started_ = true;
-	window_buffers buf(children_.size());
+	window_buffers buf(children_.size(), need_ > 1);
 	for (auto& ch : children_) { ch->next(); }
 	ordinal_t window_min = 0;
 	// The window's work is a plain function: its locals stay in registers, which a coroutine
 	// frame's would not.
-	do { co_await sl.checkpoint(); } while (collect_window(c, count_here, window_min, buf));
+	if (need_ > 1) {
+		do { co_await sl.checkpoint(); } while (collect_window<true>(c, count_here, window_min, buf));
+	} else {
+		do { co_await sl.checkpoint(); } while (collect_window<false>(c, count_here, window_min, buf));
+	}
 	doc_ = no_more_docs;
 	co_return true;
 }
 
-// Scores the window at or after window_min: false once no clause has a document left.
+// Scores the window at or after window_min: false once no clause has a document left. Counted
+// (need > 1): a document needs `need` clauses, so the tail (the need - 1 costliest clauses) is a
+// non-essential set too, taken when it costs more than the bound prefix; each essential clause
+// keeps its own match bits, and a document whose count cannot reach need is dropped unprobed.
+template <bool Counted>
 inline bool disjunction_scorer::collect_window(top_collector& c, bool count_here, ordinal_t& window_at, window_buffers& buf) {
 	constexpr ordinal_t window = window_buffers::window;
 	const std::size_t n = children_.size();
@@ -1708,8 +1828,12 @@ inline bool disjunction_scorer::collect_window(top_collector& c, bool count_here
 	if (min > 0) {
 		while (global_from < n && sum_upper(prefix + children_[global_from]->max_score_total(), global_from + 1) <= min) { prefix += children_[global_from++]->max_score_total(); }
 	}
+	// Every match holds a clause outside the tail, so with need > 1 those clauses start the window.
 	ordinal_t first = no_more_docs;
-	for (std::size_t i = global_from; i < n; ++i) {
+	for (std::size_t i = Counted ? 0 : global_from; i < n; ++i) {
+		if constexpr (Counted) {
+			if (tail_[i]) { continue; }
+		}
 		if (children_[i]->doc() < window_min) { children_[i]->advance(window_min); }
 		first = std::min(first, children_[i]->doc());
 	}
@@ -1731,11 +1855,28 @@ inline bool disjunction_scorer::collect_window(top_collector& c, bool count_here
 			return window_max != no_more_docs - 1;
 		}
 	}
+	[[maybe_unused]] std::uint64_t* const own = buf.own.data();
+	if constexpr (Counted) {
+		std::uint64_t prefix_cost = 0;
+		for (std::size_t e = 0; e < essential; ++e) { prefix_cost += children_[order[e]]->cost(); }
+		if (prefix_cost <= tail_cost_) {
+			// The tail first, lowest bound first, so the probes below take the highest first.
+			std::sort(order, order + n, [&](std::size_t a, std::size_t b) { return tail_[a] != tail_[b] ? tail_[a] > tail_[b] : bound[a] < bound[b]; });
+			essential = need_ - 1;
+		}
+	}
 	std::fill(bits, bits + window / 64, 0);
 	for (std::size_t e = essential; e < n; ++e) {
 		auto& ch = children_[order[e]];
 		if (ch->doc() < window_min) { ch->advance(window_min); }
-		if (ch->doc() <= window_max) { ch->score_window(window_min, window_max + 1, acc + order[e] * window, bits); }
+		if constexpr (Counted) {
+			std::uint64_t* const mine = own + order[e] * (window / 64);
+			std::fill(mine, mine + window / 64, 0);
+			if (ch->doc() <= window_max) { ch->score_window(window_min, window_max + 1, acc + order[e] * window, mine); }
+			for (std::size_t w = 0; w < window / 64; ++w) { bits[w] |= mine[w]; }
+		} else {
+			if (ch->doc() <= window_max) { ch->score_window(window_min, window_max + 1, acc + order[e] * window, bits); }
+		}
 	}
 	// Bounds of the non-essential clauses below each one, summed rather than subtracted
 	// so rounding never understates what remains.
@@ -1748,14 +1889,26 @@ inline bool disjunction_scorer::collect_window(top_collector& c, bool count_here
 			// Each clause's score lands in parts_ by its given position; the running
 			// sum only bounds what remains.
 			double score = 0;
+			[[maybe_unused]] std::size_t held = 0;
 			for (std::size_t e = essential; e < n; ++e) {
 				double& a = acc[order[e] * window + i];
 				score += parts_[rank_[order[e]]] = a;
 				a = 0;
+				if constexpr (Counted) { held += (own[order[e] * (window / 64) + w] >> (i & 63)) & 1; }
 			}
-			if (count_here) { ++c.count; }
+			if constexpr (Counted) {
+				if (held + essential < need_) { continue; }
+			} else {
+				if (count_here) { ++c.count; }
+			}
 			bool competes = true;
 			for (std::size_t e = essential; e-- > 0;) {
+				if constexpr (Counted) {
+					if (held + e + 1 < need_) {
+						competes = false;
+						break;
+					}
+				}
 				if (!count_here && sum_upper(score + below[e + 1], n) <= c.min_competitive()) {
 					competes = false;
 					break;
@@ -1764,6 +1917,11 @@ inline bool disjunction_scorer::collect_window(top_collector& c, bool count_here
 				if (ch->doc() < d) { ch->advance(d); }
 				const double v = ch->doc() == d ? ch->score() : 0.0;
 				score += parts_[rank_[order[e]]] = v;
+				if constexpr (Counted) { held += ch->doc() == d; }
+			}
+			if constexpr (Counted) {
+				competes = competes && held >= need_;
+				if (competes && count_here) { ++c.count; }
 			}
 			if (competes) { c.collect(d, sum_parts()); }
 		}
@@ -1788,6 +1946,7 @@ inline task::task<std::optional<std::uint64_t>> exclusion_scorer::exact_count(sl
 }
 
 inline task::task<std::optional<std::uint64_t>> disjunction_scorer::exact_count(slice sl) {
+	if (need_ > 1) { co_return std::nullopt; }
 	std::vector<std::uint64_t> counts;
 	for (auto& c : children_) {
 		auto n = co_await c->exact_count(sl);

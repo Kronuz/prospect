@@ -379,6 +379,22 @@ inline scorer_ptr elite_set(std::vector<elite_child> children, std::size_t size 
 	return std::make_unique<disjunction_scorer>(std::move(kept));
 }
 
+// --- Minimum should match -----------------------------------------------------------------------
+
+// Documents at least `need` of the subqueries match, scored as the OR scores the matching ones
+// (Lucene's minimumNumberShouldMatch, Elasticsearch's minimum_should_match as a count). A null
+// child is a subquery this segment lacks: it still counts toward the query's n, so a segment
+// with fewer than `need` present matches nothing (null). A need of 0 or 1 is the OR; a need equal
+// to the present children is the AND, which scores the same in the same order.
+inline scorer_ptr min_should_match(std::vector<scorer_ptr> children, std::size_t need) {
+	std::erase_if(children, [](const scorer_ptr& c) { return !c; });
+	need = std::max<std::size_t>(need, 1);
+	if (children.size() < need || children.empty()) { return nullptr; }
+	if (children.size() == 1) { return std::move(children[0]); }
+	if (need == children.size()) { return std::make_unique<conjunction_scorer>(std::move(children)); }
+	return std::make_unique<disjunction_scorer>(std::move(children), need);
+}
+
 // --- A host value source ------------------------------------------------------------------------
 
 // --- PHRASE and NEAR over alternatives ---------------------------------------------------------
