@@ -17,6 +17,7 @@ recorded vectors (`strata-oracle`, command `ops`), never by reading Xapian.
  XOR(q1..qn)                 xor_scorer                   an odd number of children  the matching children's scores, summed
  SCALE_WEIGHT(q, f)          scale_scorer                 q                          f * q's score (f >= 0)
  ELITE_SET(n; q1..qm)        elite_set -> disjunction     the n heaviest children    their sum
+ MIN_SHOULD(m; q1..qn)       disjunction_scorer(_, m)     at least m children        the matching children's scores, summed
  PostingSource(slot)         source_scorer<Slot, Source>  accept(value) holds        Source::weight(value)
  PHRASE/NEAR(s1..sn)         multi_phrase_scorer          the slots at their positions  the slots' scores, summed
 ```
@@ -66,6 +67,30 @@ terms kept can differ. In the 4 tied rows of the 87 term-only recorded rows (abo
 neither the earlier nor the later children (tied {0,4,9} kept {0,4}; {0,1,2} kept {0,2}; {0,1,3} kept {1});
 ranking by idf fits 85 of the 87 rows. Result sets for such a query can differ from Xapiand's today.
 
+## Minimum should match
+
+`disjunction_scorer(children, need)` matches a document when at least `need` children match (Lucene's
+`minimumNumberShouldMatch`, Elasticsearch's `minimum_should_match` once resolved to a count) and scores it
+as the OR does: the matching children's scores summed in the given order. `need` 1 is the OR, the same
+scorer and the same instructions; `need` equal to the children's count matches the AND's documents with
+the AND's scores, bit for bit. `min_should_match(children, need)` (operators.hh) is the query's builder:
+a null child is a subquery the segment lacks and still counts toward n, so a segment with fewer than
+`need` present children matches nothing; `need` 0 or 1 gives the OR and `need` equal to the present
+children gives `conjunction_scorer`. Resolving a percentage or a negative count to `need` is the caller's
+(Elasticsearch rounds `n * p / 100` down).
+
+Skipping. Any `need` children include one outside the `need - 1` costliest (the tail), so candidates come
+only from the others and the tail is probed per candidate, while the count can still be reached: a
+document whose candidates and remaining probes cannot make `need` is dropped without reading the rest.
+That is a lazy set in MaxScore's sense, by count rather than by bound; MaxScore's bound prefix (clauses
+whose bounds sum to at most the threshold) is the other valid one, and the scorer takes the one that
+costs more: doc at a time, the tail until the prefix's cost passes it; in the bulk windows, per window.
+In a window each essential clause keeps its own match bits, so a document counts its clauses as its
+score is summed. Counting (`fill`) adds each clause's window bits into bit-plane counters (plane p holds
+bit p of each document's count) and keeps the documents at `need` or more, with word operations. A
+clause's threshold seed says nothing about documents that need others too, so `seed` is 0, and
+`exact_count` is not derived from the clauses' counts.
+
 ## The host source
 
 `source_scorer<Slot, Source>` runs a Xapiand `PostingSource` as a column scan. `Slot` (concept `slot_values`)
@@ -96,6 +121,13 @@ tuned for.
 operator trees against a brute-force model on 300, 5,000 and 20,000 documents (iteration, advance, top-k
 counted and pruned, count, fresh copies, every bound), and the host source alone, in four tree shapes, and
 shared by threads. `test/ops_mutants.py` applies one mutant per operator rule and expects a failure.
+`test/min_should_match_test.cc` runs the minimum match against a brute-force model on random postings, for n
+from 1 to 64 subqueries (terms, ANDs, nested ORs and minimum matches, scaled terms including a factor of 0)
+and every m: the documents and their scores bit for bit through `next`, `advance`, top 1, 10 and 1000 counted
+and pruned (bulk, and doc at a time under a threshold), `count`, `fill`, fresh copies, the bounds and seeds,
+and under a conjunction; m = n against `conjunction_scorer`; and on 40,000 documents, where it spans windows
+and blocks, the postings read against the OR's. `test/min_should_match_mutants.py` applies one mutant per
+rule (a subquery counted twice, in each path that counts, among them) and expects a failure.
 `test/multi_phrase_test.cc` runs the alternatives scorer against a brute-force model on random phrases and NEAR
 groups (alternatives of one to three terms, OR and SYNONYM slots, offsets with gaps, windows): the documents, each
 score, `next`, `advance`, two-phase iteration, top-k counted and pruned, and under a conjunction.

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A minimum-match disjunction: `disjunction_scorer(children, need)` matches a document when at
+  least `need` children match and scores it as the OR scores the matching ones (`need` 1, the
+  default, is the OR). `min_should_match(children, need)` in `prospect/operators.hh` builds it
+  for a query: absent subqueries (null children) still count toward n, `need` 0 or 1 is the OR and
+  `need` equal to the present children is the AND. It skips with the count as well as the block
+  bounds (`docs/mechanisms/query-operators.md`).
 - `fielddict::reader::check_fields` scans the field pool through a reader it builds and drops
   (through the same checksum verifier as `open_at`), not through `pool()`, which caches a pool
   reader for the life of the open dictionary. An index that is opened and checked but never
