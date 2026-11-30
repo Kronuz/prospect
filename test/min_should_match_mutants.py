@@ -35,7 +35,8 @@ MUTANTS = [
     ("window: keeps a document short of need", SEARCH, "				competes = competes && held >= need_;\n", ""),
     ("window: counts before the probes decide", SEARCH, "				if (competes && count_here) { ++c.count; }", "				if (count_here) { ++c.count; }"),
     # What a count cannot reuse from the OR.
-    ("fill: marks matches before doc()", SEARCH, "			if (from > lo) {", "			if (false) {"),
+    ("fill: marks matches before doc()", SEARCH, "bits[w] |= (greater | equal) & from_mask(base + ordinal_t(w * 64), from);", "bits[w] |= greater | equal;"),
+    ("fill: the OR marks lagging clauses' matches before doc()", SEARCH, "bits[w] |= own[w] & from_mask(base + ordinal_t(w * 64), doc_);", "bits[w] |= own[w];"),
     ("seed: the OR's seed with need > 1", SEARCH, "		if (need_ > 1) { return 0.0; }\n		double s = 0.0;", "		double s = 0.0;"),
     ("exact_count: the OR's count with need > 1", SEARCH, "	if (need_ > 1) { co_return std::nullopt; }\n", ""),
     ("fresh: the copy is the OR", SEARCH, "return std::make_unique<disjunction_scorer>(std::move(kids), need_);", "return std::make_unique<disjunction_scorer>(std::move(kids));"),

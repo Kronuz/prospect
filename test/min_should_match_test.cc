@@ -254,10 +254,8 @@ void check(const corpus& c, const query& q, std::mt19937_64& rng, bool thorough)
 		if (copy) { CHECK(p::count(*copy) == want.size()); }
 	}
 	// fill() from a positioned scorer marks the matches from doc() on, and leaves it on the
-	// first match past the window; with need > 1 also after a threshold made lazy clauses lag
-	// (the OR's fill marks what lagging clauses hold below doc(); see the journal).
+	// first match past the window; also after a threshold made lazy clauses lag behind doc().
 	for (bool lagging : {false, true}) {
-		if (lagging && q.m == 1) { continue; }
 		auto t = make(c, q);
 		ordinal_t d = t->advance(ordinal_t(rng() % c.docs));
 		if (lagging && d != no_more_docs) {

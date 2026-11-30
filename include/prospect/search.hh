@@ -995,16 +995,26 @@ public:
 	}
 
 	// Each child fills its own matches (positioning lazy ones first); with need > 1 they add
-	// into bit-plane counters instead, and the documents counting need or more are set.
+	// into bit-plane counters instead, and the documents counting need or more are set. Lazy
+	// clauses may lag behind doc(): their matches below it are not this fill's, so then the
+	// children fill a buffer of their own, masked from doc() on.
 	void fill(ordinal_t base, ordinal_t end, std::uint64_t* bits) override {
 		if (need_ > 1) {
 			fill_counted(base, end, bits);
 			return;
 		}
+		const bool lagging = lazy_count_ && started_ && doc_ > base;
+		std::uint64_t own[window_ordinals / 64];
+		std::uint64_t* const into = lagging ? own : bits;
+		const std::size_t words = std::size_t(end - base + 63) / 64;
+		if (lagging) { std::fill(own, own + words, 0); }
 		for (std::size_t i = 0; i < children_.size(); ++i) {
 			auto& c = children_[i];
 			if (c->doc() < base || (!started_)) { c->advance(base); }
-			if (c->doc() < end) { c->fill(base, end, bits); }
+			if (c->doc() < end) { c->fill(base, end, into); }
+		}
+		if (lagging) {
+			for (std::size_t w = 0; w < words; ++w) { bits[w] |= own[w] & from_mask(base + ordinal_t(w * 64), doc_); }
 		}
 		started_ = true;
 		rebuild_heap();
@@ -1074,6 +1084,10 @@ private:
 		}
 		return held >= need_;
 	}
+	// The bits of the 64 ordinals from lo that are at or past from.
+	static std::uint64_t from_mask(ordinal_t lo, ordinal_t from) noexcept {
+		return from <= lo ? ~std::uint64_t(0) : from - lo >= 64 ? 0 : ~std::uint64_t(0) << (from - lo);
+	}
 	// fill with need > 1: plane p holds bit p of each document's clause count.
 	void fill_counted(ordinal_t base, ordinal_t end, std::uint64_t* bits) {
 		constexpr std::size_t W = window_ordinals / 64;
@@ -1107,10 +1121,7 @@ private:
 					equal &= ~v;
 				}
 			}
-			std::uint64_t ge = greater | equal;
-			const ordinal_t lo = base + ordinal_t(w * 64);
-			if (from > lo) { ge &= from - lo >= 64 ? 0 : ~std::uint64_t(0) << (from - lo); }
-			bits[w] |= ge;
+			bits[w] |= (greater | equal) & from_mask(base + ordinal_t(w * 64), from);
 		}
 		started_ = true;
 		rebuild_heap();
