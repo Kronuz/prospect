@@ -91,6 +91,62 @@ bit p of each document's count) and keeps the documents at `need` or more, with 
 clause's threshold seed says nothing about documents that need others too, so `seed` is 0, and
 `exact_count` is not derived from the clauses' counts.
 
+### Measured
+
+Job 261130-104919-ab2972 (strict, prospect `fd53fb2`, base `c99e6be`, 200,000 synthetic documents, one
+segment, x86_64 Release; the host ran beside 9 light holds, so read the rounds' spread). Every row below
+has 0 mismatches against the exhaustive top-k (the bench compares each query's top 10 and top 1000 with
+the exhaustive result, 20 queries per n, 5 runs).
+
+The plain OR at m = 1, base against head (`bench/quick/min_should_match_ab.sh`, 4 rounds, best of 3 runs
+per query, geometric mean of head's time over base's, 95% bootstrap interval over queries):
+
+| Command | Set | n | head/base | 95% | Rounds |
+|---|---|---:|---:|---|---|
+| TOP_10 | queries | 279 | 1.050 | 1.027-1.072 | 1.05 1.02 1.02 0.97 |
+| TOP_10 | terms | 21 | 1.006 | 0.975-1.045 | 0.93 1.01 0.98 0.95 |
+| TOP_1000 | queries | 279 | 1.043 | 1.026-1.062 | 1.00 1.08 0.99 1.01 |
+| TOP_1000 | terms | 21 | 0.964 | 0.943-0.987 | 0.92 1.02 0.97 1.04 |
+| COUNT | queries | 279 | 0.988 | 0.966-1.011 | 0.98 0.96 1.03 0.98 |
+| COUNT | terms | 21 | 1.052 | 1.003-1.108 | 1.11 1.07 0.99 0.85 |
+
+The OR is not shown to be free: head is 5.0% slower on the queries' TOP_10 and 4.3% on TOP_1000, with
+intervals that exclude 1. The per-round ratios swing from 0.97 to 1.08 on a loaded host, the terms rows
+straddle 1 (TOP_1000 terms is 3.6% faster), and the interval covers queries, not rounds, so the cost is
+bounded at about 5%, not measured more tightly than that, and a rerun alone on the host decides it.
+
+Minimum match against the OR at head (`min_should_match_bench`; reads are postings read, time is the
+geometric mean over queries of the minimum-match's time over the OR's):
+
+| n | m | k | reads / OR | time / OR |
+|---:|---:|---:|---:|---:|
+| 4 | 2 | 10 | 0.934 | 0.996 |
+| 4 | 4 | 10 | 0.206 | 0.470 |
+| 8 | 2 | 10 | 0.969 | 1.062 |
+| 8 | 4 | 10 | 0.362 | 0.619 |
+| 8 | 8 | 10 | 0.067 | 0.306 |
+| 16 | 2 | 10 | 0.987 | 0.956 |
+| 16 | 8 | 10 | 0.278 | 0.382 |
+| 16 | 16 | 10 | 0.029 | 0.151 |
+| 32 | 2 | 10 | 0.991 | 0.843 |
+| 32 | 9 | 10 | 0.434 | 0.391 |
+| 32 | 9 | 1000 | 0.360 | 0.304 |
+| 32 | 32 | 10 | 0.017 | 0.081 |
+| 32 | 32 | 1000 | 0.014 | 0.068 |
+
+At n = 32 and m = 9 (the 30% of Elasticsearch's more-like-this default) it reads 0.36-0.43x of the OR's
+postings and takes 0.30-0.39x of its time. At m = n it behaves as the AND: 0.014-0.017x the reads and
+0.07-0.08x the time at n = 32. Reads and time fall as m grows, at every n and k measured (n from 4 to 32,
+k of 10 and 1000).
+
+The losses are at m = 2 with k = 10, where the minimum match is no cheaper than the OR: n = 8 takes
+1.062x the OR's time (reads 0.969x), n = 4 0.996x (0.934x), n = 16 0.956x (0.987x). At m = 2 the lazy set
+holds one clause, so n - 1 clauses are scanned whole and the reads are within 1-7% of the OR's (0.934-0.991x),
+while a document is counted before it is kept; the OR's bound-based skipping is the stronger skipper at
+k = 10 and small n. By n = 32 the same m = 2 wins on time (0.843x at k = 10, 0.707x at k = 1000) because
+the OR's own cost has grown with the clauses. A time ratio below 1 at reads near 1 (n = 16, m = 2) is
+not explained by reads; the cause is not profiled.
+
 ## The host source
 
 `source_scorer<Slot, Source>` runs a Xapiand `PostingSource` as a column scan. `Slot` (concept `slot_values`)
