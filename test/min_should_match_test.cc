@@ -243,6 +243,28 @@ void check(const corpus& c, const query& q, std::mt19937_64& rng, bool thorough)
 			}
 		}
 	}
+	// top-k under a floor seed (another segment's k-th, made lower), bulk and doc at a time: the
+	// counted window starts at every clause outside the tail, MaxScore prefix included.
+	for (std::size_t k : {1u, 10u, 100u}) {
+		if (best.size() < k) { continue; }
+		const double kth = -best[k - 1].first;
+		for (double floor : {kth * 0.5, std::nextafter(kth, 0.0)}) {
+			if (!(floor > 0)) { continue; }
+			for (int way = 0; way < 4; ++way) {
+				const bool dat = way & 1, counted = way & 2;
+				auto t = make(c, q);
+				if (dat) { t = doc_at_a_time(std::move(t)); }
+				std::uint64_t cnt = 0;
+				auto hits = p::top_k(*c.seg, *t, k, counted ? &cnt : nullptr, floor);
+				if (counted) { CHECK(cnt == want.size()); }
+				CHECK(hits.size() == k);
+				for (std::size_t i = 0; i < hits.size() && i < k; ++i) {
+					CHECK(hits[i].score == -best[i].first);
+					CHECK(hits[i].ord == best[i].second);
+				}
+			}
+		}
+	}
 	// count(): windows filled by the bit-plane counters; a fresh copy of an advanced scorer.
 	{
 		auto t = make(c, q);
@@ -458,12 +480,110 @@ void windows() {
 	CHECK(fewer * 10 >= cases * 9);
 }
 
+// Composite children (AND, OR, 2-of-3, scaled) over several windows, where a floor or a full
+// collector makes MaxScore prefixes and the counted window's start matters.
+void composite_windows() {
+	corpus c(30000, 2000, 40, 101);
+	std::mt19937_64 rng(202);
+	std::size_t queries = 0;
+	// An AND costlier than its bound order (the tail) beside a term the floor puts in the MaxScore
+	// prefix: the counted window must start at the term, not only above the prefix.
+	{
+		query q;
+		q.kids = {{child::and2, {"w4", "w559"}}, {child::term, {"w1131"}}};
+		for (const auto& k : q.kids) { q.parts.push_back(read_child(c, k)); }
+		q.m = 2;
+		check(c, q, rng, true);
+		++queries;
+		if (failures) {
+			std::fprintf(stderr, "  at composite windows, AND beside a term\n");
+			return;
+		}
+	}
+	for (std::size_t n : {2u, 3u, 4u, 5u, 6u, 9u}) {
+		for (int rep = 0; rep < 2; ++rep) {
+			query q;
+			q.kids = random_children(rng, c, n, true);
+			for (const auto& k : q.kids) { q.parts.push_back(read_child(c, k)); }
+			for (std::size_t m = 1; m <= n; ++m) {
+				q.m = m;
+				check(c, q, rng, n <= 6 || m <= 2 || m + 1 >= n);
+				++queries;
+				if (failures) {
+					std::fprintf(stderr, "  at composite windows n=%zu m=%zu\n", n, m);
+					return;
+				}
+			}
+		}
+	}
+	std::printf("composite windows: %zu queries\n", queries);
+}
+
+// --- 4. matches scoring 0 while the collector is not full ---------------------------------------
+
+// A threshold of 0 is no threshold: a match scoring 0 (boost-0 subqueries) enters a collector
+// with room. The minimum match's counted window, with the costliest clause scaled to 0 as its
+// tail, and a bare boost-0 term in a reordered segment's groups.
+void zero_scores() {
+	corpus c(12000, 300, 25, 31);
+	std::mt19937_64 rng(37);
+	query q;
+	q.kids = {{child::scaled, {c.vocab[0]}, 0.0}, {child::scaled, {c.vocab[1]}, 0.0}, {child::term, {c.vocab[40]}}, {child::term, {c.vocab[90]}}};
+	for (const auto& k : q.kids) { q.parts.push_back(read_child(c, k)); }
+	for (std::size_t m = 1; m <= q.kids.size(); ++m) {
+		q.m = m;
+		const result want = model(q.parts, m, c.docs);
+		const auto best = ranked(want);
+		std::size_t zero = 0;
+		for (auto& [d, sc] : want) { zero += sc == 0; }
+		if (m <= 2) { CHECK(zero > 0); }  // held only by the two scaled clauses
+		for (bool counted : {false, true}) {
+			auto t = make(c, q);
+			check_top(c, want, best, *t, want.size() + 1, counted);
+			auto u = doc_at_a_time(make(c, q));
+			check_top(c, want, best, *u, want.size() + 1, counted);
+		}
+		check(c, q, rng, true);
+		if (failures) {
+			std::fprintf(stderr, "  at zero scores m=%zu\n", m);
+			return;
+		}
+	}
+	// A bare term at boost 0 in a reordered segment of several groups (M3t's collect_groups).
+	{
+		constexpr std::uint32_t count = 20000;
+		p::segment_writer w;
+		w.permuted = true;
+		for (std::uint32_t d = 0; d < count; ++d) {
+			std::vector<p::posting_input> in{{"a", 1 + d % 3, {}}};
+			w.add(1 + (std::uint64_t(d) * 7919) % count, in, 2 + d % 5);
+		}
+		const std::string file = w.flush({});
+		const p::segment seg(file);
+		CHECK(!seg.core().docid_ordered());
+		const auto& inv = seg.get<p::inverted_plugin>();
+		for (std::size_t k : {std::size_t(10), std::size_t(count)}) {
+			for (bool counted : {false, true}) {
+				p::term_scorer t(inv, *inv.term(0, "a"), 0.0);
+				CHECK(t.postings().groups() > 1);
+				std::uint64_t cnt = 0;
+				auto hits = p::top_k(seg, t, k, counted ? &cnt : nullptr);
+				CHECK(hits.size() == k);
+				if (counted) { CHECK(cnt == count); }
+			}
+		}
+	}
+	std::puts("zero scores: ok");
+}
+
 }  // namespace
 
 int main() {
 	every_m();
 	edges();
 	windows();
+	composite_windows();
+	zero_scores();
 	if (failures) {
 		std::fprintf(stderr, "%d failures\n", failures);
 		return 1;

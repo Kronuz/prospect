@@ -11,6 +11,9 @@
 - Fix: `disjunction_scorer::fill` (the OR) marked matches below `doc()` when a threshold had made
   MaxScore clauses lazy and they lagged behind it; it now marks only `[doc(), end)`, as the scorer
   contract says.
+- Fix: a bare term at boost 0 in a reordered segment of several skip groups returned no hits from
+  `top_k`: the groups' bulk path compared bounds of 0 to a threshold of 0 and skipped everything.
+  A threshold now prunes only once it is above 0, as everywhere else.
 - `fielddict::reader::check_fields` scans the field pool through a reader it builds and drops
   (through the same checksum verifier as `open_at`), not through `pool()`, which caches a pool
   reader for the life of the open dictionary. An index that is opened and checked but never

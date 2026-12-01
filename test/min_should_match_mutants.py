@@ -34,6 +34,11 @@ MUTANTS = [
     ("window: gives up one probe early", SEARCH, "					if (held + e + 1 < need_) {", "					if (held + e + 1 <= need_) {"),
     ("window: keeps a document short of need", SEARCH, "				competes = competes && held >= need_;\n", ""),
     ("window: counts before the probes decide", SEARCH, "				if (competes && count_here) { ++c.count; }", "				if (count_here) { ++c.count; }"),
+    ("window: starts only at clauses above the global MaxScore prefix", SEARCH, "for (std::size_t i = Counted ? 0 : global_from; i < n; ++i) {", "for (std::size_t i = global_from; i < n; ++i) {"),
+    # A threshold of 0 is none: matches scoring 0 enter a collector with room.
+    ("window: a threshold of 0 drops a match scoring 0", SEARCH, "!count_here && now > 0 && sum_upper(score + below[e + 1], n) <= now", "!count_here && sum_upper(score + below[e + 1], n) <= now"),
+    ("groups: a threshold of 0 skips a term's groups at boost 0", SEARCH, "if (const double min = c.min_competitive(); min > 0 && bound <= min) { break; }", "if (const double min = c.min_competitive(); bound <= min) { break; }"),
+    ("groups: a threshold of 0 skips a term's tail at boost 0", SEARCH, "(c.min_competitive() <= 0 || total_bound_ > c.min_competitive())", "total_bound_ > c.min_competitive()"),
     # What a count cannot reuse from the OR.
     ("fill: marks matches before doc()", SEARCH, "bits[w] |= (greater | equal) & from_mask(base + ordinal_t(w * 64), from);", "bits[w] |= greater | equal;"),
     ("fill: the OR marks lagging clauses' matches before doc()", SEARCH, "bits[w] |= own[w] & from_mask(base + ordinal_t(w * 64), doc_);", "bits[w] |= own[w];"),

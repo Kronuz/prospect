@@ -72,7 +72,7 @@ ranking by idf fits 85 of the 87 rows. Result sets for such a query can differ f
 `disjunction_scorer(children, need)` matches a document when at least `need` children match (Lucene's
 `minimumNumberShouldMatch`, Elasticsearch's `minimum_should_match` once resolved to a count) and scores it
 as the OR does: the matching children's scores summed in the given order. `need` 1 is the OR, the same
-scorer and the same instructions; `need` equal to the children's count matches the AND's documents with
+scorer with the same results (its window path keeps its instructions); `need` equal to the children's count matches the AND's documents with
 the AND's scores, bit for bit. `min_should_match(children, need)` (operators.hh) is the query's builder:
 a null child is a subquery the segment lacks and still counts toward n, so a segment with fewer than
 `need` present children matches nothing; `need` 0 or 1 gives the OR and `need` equal to the present

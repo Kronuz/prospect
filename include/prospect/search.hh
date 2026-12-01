@@ -217,7 +217,8 @@ struct top_collector {
 	}
 	// Hits the buffer has room for.
 	std::size_t reserved() const noexcept { return hits.capacity(); }
-	// Scorers may skip whatever scores at or below this (0: nothing yet).
+	// Scorers may skip whatever scores at or below this once it is above 0 (0 or below: nothing
+	// yet, or a full collector whose k-th scores 0).
 	double min_competitive() const noexcept { return min_; }
 	// A threshold known before collection starts (another segment's k-th score, made
 	// strictly lower so equal scores still enter); no hit at or below it enters.
@@ -438,7 +439,7 @@ public:
 	task::task<bool> collect_groups(top_collector& c, slice sl) {
 		auto score_until = [&](postings_iterator& p, ordinal_t end) { p.for_each_until(end, [&](ordinal_t ord, std::uint32_t wdf) { take(c, ord, score_of(ord, wdf)); }); };
 		const std::size_t groups = it_.groups();
-		if (it_.info().df % format::block && total_bound_ > c.min_competitive()) {
+		if (it_.info().df % format::block && (c.min_competitive() <= 0 || total_bound_ > c.min_competitive())) {
 			postings_iterator p(*seg_, it_.info());
 			if (p.advance(it_.group_last(groups - 1) + 1) != no_more_docs) { score_until(p, no_more_docs); }
 		}
@@ -447,13 +448,13 @@ public:
 		std::sort(order_.begin(), order_.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first > b.first : a.second < b.second; });
 		for (const auto& [bound, g] : order_) {
 			co_await sl.checkpoint();  // a group is 32 blocks
-			if (bound <= c.min_competitive()) { break; }
+			if (const double min = c.min_competitive(); min > 0 && bound <= min) { break; }
 			postings_iterator p(*seg_, it_.info());
 			const ordinal_t last = it_.group_last(g);
 			for (ordinal_t d = p.advance(it_.group_first(g)); d != no_more_docs && d <= last; d = p.doc()) {
 				const std::size_t b = p.block_index_for(d);
 				const ordinal_t block_last = p.block_last(b);
-				if (block_bound(b) <= c.min_competitive()) {
+				if (const double min = c.min_competitive(); min > 0 && block_bound(b) <= min) {
 					if (p.advance(block_last + 1) == no_more_docs) { break; }
 					continue;
 				}
@@ -1920,7 +1921,7 @@ inline bool disjunction_scorer::collect_window(top_collector& c, bool count_here
 						break;
 					}
 				}
-				if (!count_here && sum_upper(score + below[e + 1], n) <= c.min_competitive()) {
+				if (const double now = c.min_competitive(); !count_here && now > 0 && sum_upper(score + below[e + 1], n) <= now) {
 					competes = false;
 					break;
 				}
