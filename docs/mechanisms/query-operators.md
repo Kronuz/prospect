@@ -94,26 +94,29 @@ clause's threshold seed says nothing about documents that need others too, so `s
 ### Measured
 
 Job 261130-104919-ab2972 (strict, prospect `fd53fb2`, base `c99e6be`, 200,000 synthetic documents, one
-segment, x86_64 Release; the host ran beside 9 light holds, so read the rounds' spread). Every row below
-has 0 mismatches against the exhaustive top-k (the bench compares each query's top 10 and top 1000 with
-the exhaustive result, 20 queries per n, 5 runs).
+segment, x86_64 Release) measures the minimum match against the OR, and job 261130-213948-3028b8 the OR
+against base. Every row below has 0 mismatches against the exhaustive top-k (the bench compares each
+query's top 10 and top 1000 with the exhaustive result, 20 queries per n, 5 runs).
 
-The plain OR at m = 1, base against head (`bench/quick/min_should_match_ab.sh`, 4 rounds, best of 3 runs
-per query, geometric mean of head's time over base's, 95% bootstrap interval over queries):
+The plain OR at m = 1, base `c99e6be` against head `dc6eb1d` (job 261130-213948-3028b8, exclusive,
+`bench/quick/min_should_match_ab.sh`, 16 rounds, best of 5 runs per query, geometric mean of head's time over
+base's, 95% bootstrap interval over queries), with an A/A of head against head beside each row:
 
-| Command | Set | n | head/base | 95% | Rounds |
-|---|---|---:|---:|---|---|
-| TOP_10 | queries | 279 | 1.050 | 1.027-1.072 | 1.05 1.02 1.02 0.97 |
-| TOP_10 | terms | 21 | 1.006 | 0.975-1.045 | 0.93 1.01 0.98 0.95 |
-| TOP_1000 | queries | 279 | 1.043 | 1.026-1.062 | 1.00 1.08 0.99 1.01 |
-| TOP_1000 | terms | 21 | 0.964 | 0.943-0.987 | 0.92 1.02 0.97 1.04 |
-| COUNT | queries | 279 | 0.988 | 0.966-1.011 | 0.98 0.96 1.03 0.98 |
-| COUNT | terms | 21 | 1.052 | 1.003-1.108 | 1.11 1.07 0.99 0.85 |
+| Command | Set | n | head/base | 95% | A/A | 95% |
+|---|---|---:|---:|---|---:|---|
+| TOP_10 | queries | 279 | 0.977 | 0.970-0.984 | 0.984 | 0.979-0.988 |
+| TOP_10 | terms | 21 | 0.789 | 0.783-0.794 | 0.955 | 0.933-0.972 |
+| TOP_1000 | queries | 279 | 1.004 | 1.002-1.007 | 0.999 | 0.996-1.003 |
+| TOP_1000 | terms | 21 | 1.007 | 1.001-1.014 | 1.018 | 1.013-1.023 |
+| COUNT | queries | 279 | 0.996 | 0.991-1.002 | 0.979 | 0.976-0.981 |
+| COUNT | terms | 21 | 1.219 | 1.203-1.236 | 0.921 | 0.905-0.938 |
 
-The OR is not shown to be free: head is 5.0% slower on the queries' TOP_10 and 4.3% on TOP_1000, with
-intervals that exclude 1. The per-round ratios swing from 0.97 to 1.08 on a loaded host, the terms rows
-straddle 1 (TOP_1000 terms is 3.6% faster), and the interval covers queries, not rounds, so the cost is
-bounded at about 5%, not measured more tightly than that, and a rerun alone on the host decides it.
+The queries set is within the A/A: the A/B ratios (0.977, 1.004, 0.996) sit among the A/A's (0.984, 0.999,
+0.979), so the fill fix costs nothing measurable on the OR at m = 1. The terms set is unresolved: with 21
+single-term queries the per-round ratios swing from 0.53 to 1.71 (COUNT) and from 0.62 to 1.27 (TOP_10) in the
+A/B and the A/A alike, the round medians are 1.01 (A/B COUNT) and 1.00 (A/A COUNT), and the intervals cover
+queries, not rounds, so they are narrower than the noise (the A/A's own 0.921 and 0.955 exclude 1). The terms
+rows show neither a win nor a regression.
 
 Minimum match against the OR at head (`min_should_match_bench`; reads are postings read, time is the
 geometric mean over queries of the minimum-match's time over the OR's):
