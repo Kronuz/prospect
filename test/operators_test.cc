@@ -501,7 +501,11 @@ void parity(const std::string& dir) {
 // --- 2. random trees ----------------------------------------------------------------------------
 
 node random_node(std::mt19937_64& rng, const std::vector<std::string>& vocab, int depth) {
-	auto leaf = [&] { return term_node(vocab[rng() % vocab.size()], 1 + unsigned(rng() % 4 == 0)); };
+	auto leaf = [&] {
+		const auto& term = vocab[rng() % vocab.size()];
+		const auto weight = 1 + unsigned(rng() % 4 == 0);
+		return term_node(term, weight);
+	};
 	auto leaves = [&](std::size_t lo, std::size_t hi) {
 		std::vector<node> out;
 		for (std::size_t i = 0, n = lo + rng() % (hi - lo + 1); i < n; ++i) { out.push_back(leaf()); }
@@ -517,8 +521,16 @@ node random_node(std::mt19937_64& rng, const std::vector<std::string>& vocab, in
 	case 0: return op_node("SYNONYM", leaves(1, 5));
 	case 1: return op_node("MAX", kids(1, 4));
 	case 2: return op_node("XOR", kids(2, 4));
-	case 3: return op_node("SCALE", kids(1, 1), double(rng() % 5) * 0.75);
-	case 4: return op_node("ELITE_SET", leaves(2, 9), double(rng() % 5));
+	case 3: {
+		auto children = kids(1, 1);
+		const double factor = double(rng() % 5) * 0.75;
+		return op_node("SCALE", std::move(children), factor);
+	}
+	case 4: {
+		auto children = leaves(2, 9);
+		const double size = double(rng() % 5);
+		return op_node("ELITE_SET", std::move(children), size);
+	}
 	case 5: return op_node("FILTER", kids(2, 2));
 	case 6: return op_node("OR", kids(2, 3));
 	case 7: return op_node("AND", kids(2, 3));

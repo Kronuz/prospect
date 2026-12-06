@@ -180,14 +180,20 @@ int main() {
 			const std::size_t n = 1 + rng() % 5;
 			std::vector<double> a(n);
 			std::vector<std::uint64_t> cost(n);
-			for (auto& v : a) { v = std::ldexp(1.0 + double(rng() % 100000) / 100000.0, int(rng() % 4) - 2); }
+			for (auto& v : a) {
+				const double mantissa = 1.0 + double(rng() % 100000) / 100000.0;
+				const int exponent = int(rng() % 4) - 2;
+				v = std::ldexp(mantissa, exponent);
+			}
 			for (auto& c : cost) { c = 1 + rng() % 8; }
 			const std::size_t ndocs = 1 + rng() % 12;
 			std::vector<ordinal_t> at;
 			docs_t rd;
 			for (std::size_t i = 0; i < ndocs; ++i) {
 				at.push_back(ordinal_t(i * 2));
-				rd.push_back({ordinal_t(i * 2), std::ldexp(double(1 + rng() % 4000) / 1000.0, -int(rng() % 4))});
+				const double mantissa = double(1 + rng() % 4000) / 1000.0;
+				const int exponent = -int(rng() % 4);
+				rd.push_back({ordinal_t(i * 2), std::ldexp(mantissa, exponent)});
 			}
 			auto probe = conjunction(a, cost, {0});
 			probe->next();
@@ -255,14 +261,20 @@ int main() {
 		const std::size_t n = 1 + rng() % 5;
 		std::vector<double> a(n);
 		std::vector<std::uint64_t> cost(n);
-		for (auto& x : a) { x = std::ldexp(1.0 + double(rng() % 100000) / 100000.0, int(rng() % 4) - 2); }
+		for (auto& x : a) {
+			const double mantissa = 1.0 + double(rng() % 100000) / 100000.0;
+			const int exponent = int(rng() % 4) - 2;
+			x = std::ldexp(mantissa, exponent);
+		}
 		for (auto& c : cost) { c = 1 + rng() % 8; }
 		const std::size_t ndocs = 1 + rng() % 12;
 		std::vector<ordinal_t> at;
 		docs_t od;
 		for (std::size_t i = 0; i < ndocs; ++i) {
 			at.push_back(ordinal_t(i * 2));
-			od.push_back({ordinal_t(i * 2), std::ldexp(double(1 + rng() % 4000) / 1000.0, -int(rng() % 4))});
+			const double mantissa = double(1 + rng() % 4000) / 1000.0;
+			const int exponent = -int(rng() % 4);
+			od.push_back({ordinal_t(i * 2), std::ldexp(mantissa, exponent)});
 		}
 		auto probe = conjunction(a, cost, {0});
 		probe->next();

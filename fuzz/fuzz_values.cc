@@ -28,7 +28,12 @@ std::string build(std::uint64_t seed, std::uint32_t docs, std::uint32_t slots) {
 			std::string v;
 			switch (s % 4) {
 			case 0: v = std::to_string(rng() % 9); break;
-			case 1: v.assign(1 + rng() % 300, char(rng())); break;
+			case 1: {
+				const auto length = 1 + rng() % 300;
+				const auto ch = char(rng());
+				v.assign(length, ch);
+				break;
+			}
 			case 2: v = std::string(rng() % 3, 'x'); break;
 			default: v = "value " + std::to_string(rng() % 100000); break;
 			}
@@ -95,7 +100,9 @@ void exercise(const prospect::segment& seg) {
 	for (int k = 0; k < 8 && docs; ++k) {
 		try {
 			rd.each_value(strata::ordinal_t(rng() % docs), [](std::uint32_t, std::string_view) {});
-			(void)rd.value(strata::ordinal_t(rng() % docs), std::uint32_t(rng()));
+			const auto doc = strata::ordinal_t(rng() % docs);
+			const auto slot = std::uint32_t(rng());
+			(void)rd.value(doc, slot);
 		} catch (const strata::corrupt_segment&) {
 		}
 	}
