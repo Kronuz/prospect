@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
 		std::cerr << "usage: keybench DIR ROUNDS < keys\n";
 		return 2;
 	}
-	kronuz::journal::PosixIO io(argv[1], 0600, {true, true});
+	kronuz::journal::PosixIO io(argv[1], {kronuz::journal::FlushMode::full, true, true});
 	prospect::index::options o;
 	o.auto_merge = false;
 	auto ix = prospect::index::open(io, o);

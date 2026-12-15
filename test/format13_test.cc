@@ -690,7 +690,7 @@ int main() {
 			CHECK(with([](strata::files::log_state& m) { m.segments.rbegin()->second.attributes = {{1, "later"}}; }) == verdict::unsupported);
 			CHECK(with([](strata::files::log_state& m) { m.segments.rbegin()->second.attributes = {{2, "bounds"}}; }) == verdict::opens);
 			// An index attribute this binary lacks (F13-R51): the same rule at the index level.
-			CHECK(with([](strata::files::log_state& m) { m.attributes = {{1, "later"}}; }) == verdict::unsupported);
+			CHECK(with([](strata::files::log_state& m) { m.attributes = {{3, "later"}}; }) == verdict::unsupported);
 			CHECK(with([](strata::files::log_state& m) { m.attributes = {{2, "tier"}}; }) == verdict::opens);
 			CHECK(with([](strata::files::log_state& m) { m.attributes = {{4, ""}, {2, ""}}; }) == verdict::corrupt);
 		}

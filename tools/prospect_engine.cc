@@ -109,7 +109,7 @@ void fill_document(prospect::document& d, std::string_view key, std::string_view
 
 // The tools proceed through a symlinked root and onto a shared directory, as a host that warns
 // rather than refuses would, and say so on stderr.
-static constexpr kronuz::journal::PosixIOOptions host_io{true, true};
+static constexpr kronuz::journal::PosixIOOptions host_io{kronuz::journal::FlushMode::full, true, true};
 template <class Index> static void warn_trust(const Index& ix) {
 	if (const auto& w = ix.directory_trust_warning()) {
 		std::cerr << "warning: the directory is " << (w->foreign_owner ? "owned by another user" : "writable by group or others") << '\n';
@@ -125,7 +125,7 @@ int index(const std::string& dir) {
 	std::ios::sync_with_stdio(false);
 	std::filesystem::create_directories(dir);
 	std::filesystem::permissions(dir, std::filesystem::perms::group_write | std::filesystem::perms::others_write, std::filesystem::perm_options::remove);
-	kronuz::journal::PosixIO io(dir, 0600, host_io);
+	kronuz::journal::PosixIO io(dir, host_io);
 	prospect::index::options o;
 	o.keyed = true;
 	const char* mb = std::getenv("PROSPECT_BUFFER_MB");
@@ -200,7 +200,7 @@ int index(const std::string& dir) {
 // reorders (the default); PROSPECT_REORDER=0 keeps docid order, and PROSPECT_REORDER_THREADS
 // bisects on that many threads.
 int merge(const std::string& dir) {
-	kronuz::journal::PosixIO io(dir, 0600, host_io);
+	kronuz::journal::PosixIO io(dir, host_io);
 	prospect::index::options o;
 	o.keyed = true;
 	if (const char* r = std::getenv("PROSPECT_REORDER"); r && std::string_view(r) == "0") { o.reordering = prospect::index::options::reorder_mode::off; }
@@ -227,7 +227,7 @@ int serve(const std::string& dir) {
 	std::string line;
 	std::cout.setf(std::ios::unitbuf);
 	if (!std::filesystem::exists(dir + "/segment.sx")) {  // an index of segments (Phase 3)
-		kronuz::journal::PosixIO io(dir, 0600, host_io);
+		kronuz::journal::PosixIO io(dir, host_io);
 		prospect::index::options o;
 		o.keyed = true;
 		auto ix = prospect::index::open(io, o);
@@ -428,7 +428,7 @@ std::string query_of(const std::string& line) {
 // against the pruned multi-segment search at k = 10, 100, and 1000, counted and not. Ties
 // at a score may resolve to any of the tied documents.
 int verify_index(const std::string& dir) {
-	kronuz::journal::PosixIO io(dir, 0600, host_io);
+	kronuz::journal::PosixIO io(dir, host_io);
 	prospect::index::options o;
 	o.keyed = true;
 	auto ix = prospect::index::open(io, o);
@@ -493,7 +493,7 @@ int verify_index(const std::string& dir) {
 // whatever their segments' order (reordering.md D5, the scale check).
 // With PROSPECT_DUMP_COUNT=0, without the count (the uncounted, pruned path).
 int dump(const std::string& dir) {
-	kronuz::journal::PosixIO io(dir, 0600, host_io);
+	kronuz::journal::PosixIO io(dir, host_io);
 	prospect::index::options o;
 	o.keyed = true;
 	auto ix = prospect::index::open(io, o);
@@ -599,7 +599,7 @@ int bench_queries(int runs, Answer&& answer) {
 // form time alike.
 int bench(const std::string& dir, std::string_view command, int runs, prospect::scheme scheme) {
 	if (!std::filesystem::exists(dir + "/segment.sx")) {
-		kronuz::journal::PosixIO io(dir, 0600, host_io);
+		kronuz::journal::PosixIO io(dir, host_io);
 		prospect::index::options o;
 		o.keyed = true;
 		auto ix = prospect::index::open(io, o);
@@ -657,7 +657,7 @@ int churn(const std::string& dir) {
 	std::filesystem::create_directories(dir);
 	// PosixIO refuses a directory others can write; a umask of 002 leaves group write on.
 	std::filesystem::permissions(dir, std::filesystem::perms::group_write | std::filesystem::perms::others_write, std::filesystem::perm_options::remove);
-	kronuz::journal::PosixIO io(dir, 0600, host_io);
+	kronuz::journal::PosixIO io(dir, host_io);
 	prospect::index::options o;
 	o.keyed = true;
 	o.auto_merge = true;
@@ -776,7 +776,7 @@ int fields_index(const std::string& dir, const std::string& file, std::string_vi
 		docs.back().push_back({it->second, split ? term.substr(prefix) : term, std::uint32_t(std::strtoul(line.c_str() + a + 1, nullptr, 10))});
 	}
 	std::filesystem::create_directories(dir);
-	kronuz::journal::PosixIO io(dir, 0600, host_io);
+	kronuz::journal::PosixIO io(dir, host_io);
 	prospect::index::options o;
 	o.buffer_share = std::uint64_t(8) << 30;
 	o.auto_merge = false;

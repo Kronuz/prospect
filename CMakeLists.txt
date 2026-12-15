@@ -7,13 +7,15 @@ include(FetchContent)
 # libraries the core links (fst, termdict, completion, ...). Point FETCHCONTENT_SOURCE_DIR_<NAME>
 # at local checkouts to develop them together.
 # task, ahead of strata's own pin: the per-resume slice and demoted() (phase 7c L1) that sliced search relies on.
-FetchContent_Declare(task GIT_REPOSITORY https://github.com/Kronuz/task.git GIT_TAG bdafa5f1ca96a2d34b1c5eb0bbb04e4b3ddb88c0)
+FetchContent_Declare(task GIT_REPOSITORY https://github.com/Kronuz/task.git GIT_TAG 53a6799aebdd303637fddeb7158138bf4a27a607)
 # termdict, ahead of strata's own pin: cursor::seek(from, visit), which the term expansion's walk
 # decodes term infos through (docs/design/automata.md D5).
-FetchContent_Declare(termdict GIT_REPOSITORY https://github.com/Kronuz/termdict.git GIT_TAG e3f6f548465feed9cebfee2964bc29f38a79be02)
+FetchContent_Declare(termdict GIT_REPOSITORY https://github.com/Kronuz/termdict.git GIT_TAG 3f13708090690371c959c09ffeb2c882c4c49a5f)
 # completion, ahead of strata's own pin: the faultlab seam (preallocate, advise, map_shared, link) that faultlab's faultfs implements.
-FetchContent_Declare(completion GIT_REPOSITORY https://github.com/Kronuz/completion.git GIT_TAG d8b538c6778f0a1b969e42c8428995d1d29d4731)
-FetchContent_Declare(strata GIT_REPOSITORY https://github.com/Kronuz/strata.git GIT_TAG 86fe7c476c64b86219350a999ee88467bf86269c)
+FetchContent_Declare(completion GIT_REPOSITORY https://github.com/Kronuz/completion.git GIT_TAG 9289796612910bf2cb95d2cfa98094e46ae6a85e)
+# journal, ahead of strata's own pin: current main.
+FetchContent_Declare(journal GIT_REPOSITORY https://github.com/Kronuz/journal.git GIT_TAG 496f8beab756627beadf873c63e313bc269db701)
+FetchContent_Declare(strata GIT_REPOSITORY https://github.com/Kronuz/strata.git GIT_TAG 4fdfaa23c4ee6617cc872aa0041ee9cf2734fec3)
 FetchContent_MakeAvailable(strata)
 # Search's own building blocks (Kronuz libraries), each pinned to the commit its gate numbers
 # were measured at.
@@ -24,7 +26,7 @@ FetchContent_Declare(snowball GIT_REPOSITORY https://github.com/Kronuz/snowball.
 FetchContent_Declare(analysis GIT_REPOSITORY https://github.com/Kronuz/analysis.git GIT_TAG 158c81b56a7976682672bfe1e491ffa6f219ad10)
 FetchContent_Declare(automata GIT_REPOSITORY https://github.com/Kronuz/automata.git GIT_TAG a289a073d7dfae10ca6226abaa53e4ce459fedc5)
 # faultlab, the crash and fault model the tests run on (faultlab/faultfs.h), pinned by commit.
-FetchContent_Declare(faultlab GIT_REPOSITORY https://github.com/Kronuz/faultlab.git GIT_TAG b64102f2c95ad0ab49fc34189f3be8cda0507145)
+FetchContent_Declare(faultlab GIT_REPOSITORY https://github.com/Kronuz/faultlab.git GIT_TAG b3f13880c6a5e9c5a1d14d49683563dd0b4e90e8)
 FetchContent_MakeAvailable(docset bitpack unicode snowball analysis automata faultlab)
 
 # prospect: the inverted plugin, postings, scoring, queries, aggregation, reordering, and the

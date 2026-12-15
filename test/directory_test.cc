@@ -47,6 +47,9 @@ static int failures = 0;
 using namespace prospect;
 namespace fs = std::filesystem;
 
+// Every PosixIO here syncs as full: the durability the journal gave before the mode was the caller's.
+static constexpr kronuz::journal::PosixIOOptions full_flush{kronuz::journal::FlushMode::full};
+
 static const std::array<char, 16> uuid_a = {'d', 'i', 'r', 'e', 'c', 't', 'o', 'r', 'y', 0, 0, 0, 0, 0, 0, 1};
 
 static index::options keyed() {
@@ -117,7 +120,7 @@ static int opener(const char* dir, const std::string& how, int parent_fd) {
 	// would share the parent's lock instead of contending for it.
 	struct stat mine{}, theirs{};
 	if (::stat(dir, &mine) == 0 && ::fstat(parent_fd, &theirs) == 0 && mine.st_dev == theirs.st_dev && mine.st_ino == theirs.st_ino) { return inherited; }
-	kronuz::journal::PosixIO io(dir);
+	kronuz::journal::PosixIO io(dir, full_flush);
 	const int e = error_of([&] { open_or_create(io, how); });
 	return e == 0 ? opened : e == EWOULDBLOCK ? busy : other;
 }
@@ -155,6 +158,7 @@ public:
 	void remove(std::string_view name) override { inner_->remove(name); }
 	std::unique_ptr<kronuz::journal::DirectoryCursor> scan_directory() override { return inner_->scan_directory(); }
 	void sync_directory() override { inner_->sync_directory(); }
+	void flush_device() override { inner_->flush_device(); }
 	void sync_files(std::span<kronuz::journal::File* const> files) override { inner_->sync_files(files); }
 
 private:
@@ -217,7 +221,7 @@ static index::options trust_policy(index::options::trust_policy p) {
 static constexpr auto trust_warn = index::options::trust_policy::warn;
 static constexpr auto trust_refuse = index::options::trust_policy::refuse;
 // What a host that wants to warn constructs its PosixIO with.
-static constexpr kronuz::journal::PosixIOOptions admit_all{true, true};
+static constexpr kronuz::journal::PosixIOOptions admit_all{kronuz::journal::FlushMode::full, true, true};
 
 int main(int argc, char** argv) {
 	if (argc == 5 && std::string(argv[1]) == "opener") { return opener(argv[2], argv[3], std::atoi(argv[4])); }
@@ -243,13 +247,13 @@ int main(int argc, char** argv) {
 			const fs::path dir = root / ("t5-" + first + "-" + second);
 			fresh(dir);
 			if (first == "open") {
-				kronuz::journal::PosixIO setup(dir);
+				kronuz::journal::PosixIO setup(dir, full_flush);
 				auto ix = index::create(setup, keyed(), uuid_a);
 				ix.apply(one_doc("Qa"), {});
 				ix.commit();
 			}
 			{
-				kronuz::journal::PosixIO io1(dir);
+				kronuz::journal::PosixIO io1(dir, full_flush);
 				std::optional<prospect::index> held;
 				if (first == "create") {
 					held.emplace(index::create(io1, keyed(), uuid_a));
@@ -258,13 +262,13 @@ int main(int argc, char** argv) {
 				}
 				const auto before = listing(dir);
 				CHECK(!before.count("owner.lock"));  // the lock writes no file
-				kronuz::journal::PosixIO io2(dir);
+				kronuz::journal::PosixIO io2(dir, full_flush);
 				CHECK(error_of([&] { open_or_create(io2, second); }) == EWOULDBLOCK);
 				CHECK(listing(dir) == before);
 				CHECK(spawn_opener(argv[0], dir, second, io1.native_directory_handle()) == busy);
 				CHECK(listing(dir) == before);
 			}
-			kronuz::journal::PosixIO io3(dir);
+			kronuz::journal::PosixIO io3(dir, full_flush);
 			CHECK(error_of([&] { open_or_create(io3, "open"); }) == 0);
 			CHECK(spawn_opener(argv[0], dir, "open", io3.native_directory_handle()) == opened);
 		}
@@ -286,9 +290,9 @@ int main(int argc, char** argv) {
 		// The fixture's manifest carries the pre-D2 version, LEB128 after the magic.
 		CHECK(before.at("manifest-2").substr(8, 5) == std::string("\x84\x80\x80\x80\x08", 5));
 		CHECK(files::pre_freeze != 0x8000'0004);  // D2 bumps the files family (F20)
-		kronuz::journal::PosixIO old_binary(dir);
+		kronuz::journal::PosixIO old_binary(dir, full_flush);
 		auto old_lock = old_binary.acquire_owner(false);
-		kronuz::journal::PosixIO io(dir);
+		kronuz::journal::PosixIO io(dir, full_flush);
 		bool unsupported = false;
 		try {
 			auto ix = index::open(io, keyed());
@@ -310,18 +314,18 @@ int main(int argc, char** argv) {
 			const fs::path dir = root / "t7-lock";
 			fresh(dir);
 			{
-				kronuz::journal::PosixIO setup(dir);
+				kronuz::journal::PosixIO setup(dir, full_flush);
 				auto ix = index::create(setup, keyed(), uuid_a);
 				CHECK(!ix.filesystem_warning());  // a known-local filesystem
 			}
 			const auto made = listing(dir);
 			flock_errno = error;
-			kronuz::journal::PosixIO io(dir);
+			kronuz::journal::PosixIO io(dir, full_flush);
 			io.replace_flock(fake_flock);
 			CHECK(error_of([&] { auto ix = index::open(io, policy(p)); }) == error);
 			CHECK(listing(dir) == made);
 			fresh(dir);
-			kronuz::journal::PosixIO empty(dir);
+			kronuz::journal::PosixIO empty(dir, full_flush);
 			empty.replace_flock(fake_flock);
 			CHECK(error_of([&] { auto ix = index::create(empty, policy(p), uuid_a); }) == error);
 			CHECK(listing(dir).empty());
@@ -335,7 +339,7 @@ int main(int argc, char** argv) {
 		fresh(dir);
 		flock_errno = error;
 		{
-			kronuz::journal::PosixIO io(dir);
+			kronuz::journal::PosixIO io(dir, full_flush);
 			io.replace_flock(fake_flock);
 			CHECK(error_of([&] { auto ix = index::create(io, policy(refuse), uuid_a); }) == int(std::errc::not_supported));
 			CHECK(listing(dir).empty());
@@ -344,7 +348,7 @@ int main(int argc, char** argv) {
 			CHECK(w && w->local && !w->locked);
 		}
 		const auto made = listing(dir);
-		kronuz::journal::PosixIO io(dir);
+		kronuz::journal::PosixIO io(dir, full_flush);
 		io.replace_flock(fake_flock);
 		CHECK(error_of([&] { auto ix = index::open(io, policy(refuse)); }) == int(std::errc::not_supported));
 		CHECK(listing(dir) == made);
@@ -383,7 +387,7 @@ int main(int argc, char** argv) {
 				};
 				fresh(dir);
 				{
-					kronuz::journal::PosixIO io(dir);
+					kronuz::journal::PosixIO io(dir, full_flush);
 					io_for(io);
 					std::string what;
 					const int e = error_of([&] { CHECK(warned(index::create(io, policy(refuse), uuid_a))); }, &what);
@@ -396,7 +400,7 @@ int main(int argc, char** argv) {
 					}
 				}
 				const auto made = listing(dir);
-				kronuz::journal::PosixIO io(dir);
+				kronuz::journal::PosixIO io(dir, full_flush);
 				io_for(io);
 				std::string what;
 				const int e = error_of([&] { CHECK(warned(index::open(io, policy(refuse)))); }, &what);
@@ -413,7 +417,7 @@ int main(int argc, char** argv) {
 		faking = &claimed;
 		fresh(dir);
 		{
-			kronuz::journal::PosixIO io(dir);
+			kronuz::journal::PosixIO io(dir, full_flush);
 			io.replace_statfs(fake_statfs);
 			CHECK(!index::create(io, policy(refuse), uuid_a).filesystem_warning());
 		}
@@ -423,7 +427,7 @@ int main(int argc, char** argv) {
 		const auto made = listing(dir);
 		fake_errno = EIO;
 		{
-			kronuz::journal::PosixIO io(dir);
+			kronuz::journal::PosixIO io(dir, full_flush);
 			io.replace_statfs(fake_statfs);
 			std::string what;
 			CHECK(error_of([&] { auto ix = index::open(io, policy(refuse)); }, &what) == EIO);
@@ -440,7 +444,7 @@ int main(int argc, char** argv) {
 		}
 		fresh(dir);
 		{
-			kronuz::journal::PosixIO io(dir);
+			kronuz::journal::PosixIO io(dir, full_flush);
 			io.replace_statfs(fake_statfs);
 			auto ix = index::create(io, policy(warn), uuid_a);
 			const auto& w = ix.filesystem_warning();
@@ -461,7 +465,7 @@ int main(int argc, char** argv) {
 		faking = &nfs;
 		const fs::path dir = root / "t7-wrapper";
 		fresh(dir);
-		kronuz::journal::PosixIO inner(dir);
+		kronuz::journal::PosixIO inner(dir, full_flush);
 		inner.replace_statfs(fake_statfs);
 		wrapper_io forwarding(inner, true);
 		CHECK(error_of([&] { auto ix = index::create(forwarding, policy(refuse), uuid_a); }) == int(std::errc::not_supported));
@@ -524,16 +528,16 @@ int main(int argc, char** argv) {
 				if (symlinked) { fs::create_directory_symlink(target, link); }
 				const fs::path dir = symlinked ? link : target;
 				// The library's defaults refuse a symlinked root and a shared one.
-				CHECK((error_of([&] { kronuz::journal::PosixIO io(dir); }) != 0) == (symlinked || shared));
-				if (symlinked) { CHECK(error_of([&] { kronuz::journal::PosixIO io(dir, 0600, {false, true}); }) != 0); }
-				if (shared) { CHECK(error_of([&] { kronuz::journal::PosixIO io(dir, 0600, {true, false}); }) != 0); }
+				CHECK((error_of([&] { kronuz::journal::PosixIO io(dir, full_flush); }) != 0) == (symlinked || shared));
+				if (symlinked) { CHECK(error_of([&] { kronuz::journal::PosixIO io(dir, {kronuz::journal::FlushMode::full, false, true}); }) != 0); }
+				if (shared) { CHECK(error_of([&] { kronuz::journal::PosixIO io(dir, {kronuz::journal::FlushMode::full, true, false}); }) != 0); }
 				auto warned = [&](const prospect::index& ix) {
 					const auto& w = ix.directory_trust_warning();
 					return w && w->known && !w->foreign_owner && w->shared_writable;
 				};
 				// warn: create, then open, proceed; only a shared mode is reported.
 				{
-					kronuz::journal::PosixIO io(dir, 0600, admit_all);
+					kronuz::journal::PosixIO io(dir, admit_all);
 					CHECK(io.directory_trust().symlinked_root == symlinked && io.directory_trust().shared_writable == shared);
 					auto ix = index::create(io, trust_policy(trust_warn), uuid_a);
 					CHECK(shared ? warned(ix) : !ix.directory_trust_warning());
@@ -543,7 +547,7 @@ int main(int argc, char** argv) {
 				}
 				CHECK(!listing(target).empty());  // the index landed in the symlink's target
 				{
-					kronuz::journal::PosixIO io(dir, 0600, admit_all);
+					kronuz::journal::PosixIO io(dir, admit_all);
 					auto ix = index::open(io, keyed());  // warn is the default
 					CHECK(shared ? warned(ix) : !ix.directory_trust_warning());
 					CHECK(!ix.filesystem_warning());
@@ -552,7 +556,7 @@ int main(int argc, char** argv) {
 				// refuse: a shared directory refuses before anything is written; the rest opens.
 				const auto made = listing(target);
 				{
-					kronuz::journal::PosixIO io(dir, 0600, admit_all);
+					kronuz::journal::PosixIO io(dir, admit_all);
 					std::string what;
 					const int e = error_of([&] { auto ix = index::open(io, trust_policy(trust_refuse)); }, &what);
 					if (shared) {
@@ -563,7 +567,7 @@ int main(int argc, char** argv) {
 					CHECK(listing(target) == made);
 					fresh(target);
 					fs::permissions(target, shape.mode, fs::perm_options::replace);
-					kronuz::journal::PosixIO empty(dir, 0600, admit_all);
+					kronuz::journal::PosixIO empty(dir, admit_all);
 					CHECK(error_of([&] { auto ix = index::create(empty, trust_policy(trust_refuse), uuid_a); }) == (shared ? int(std::errc::permission_denied) : 0));
 					CHECK(shared ? listing(target).empty() : !listing(target).empty());
 				}
