@@ -578,12 +578,18 @@ concept value_source = requires(const S s, std::string_view v) {
 	{ s.max_weight() } -> std::convertible_to<double>;  // 0 when the source does not say
 };
 
-// The documents whose value in a slot the source accepts, scored by the source's weight. A
-// column scan: it steps over the slot's present ordinals, so it costs the slot's count.
+// The documents whose value in a slot the source accepts, scored by the source's weight. Alone
+// it scans the column, stepping over the slot's present ordinals, so it costs the slot's count.
+// In a conjunction it is two-phase: under a sparse lead it tests only the lead's candidates;
+// under a dense one it scans ahead to the next accepted value (docs/perf/two-phase-source.md).
 // A source that does not give max_weight (0) may weigh anything, so nothing is pruned on it.
 template <slot_values Slot, value_source Source>
 class source_scorer final : public scorer {
 public:
+	// A lead stepping fewer ordinals than this per candidate, on average, is dense: scanning the
+	// column from its target costs less than testing each of its candidates.
+	static constexpr ordinal_t dense_step = 4;
+
 	source_scorer(Slot slot, const Source& source) : slot_(std::move(slot)), source_(&source) {
 		const double m = source.max_weight();
 		bound_ = m > 0.0 ? m : std::numeric_limits<double>::infinity();
@@ -591,8 +597,24 @@ public:
 	ordinal_t doc() const noexcept override { return doc_; }
 	ordinal_t next() override { return doc_ = (started_ && doc_ == no_more_docs ? no_more_docs : scan(started_ ? doc_ + 1 : 0)); }
 	ordinal_t advance(ordinal_t t) override {
+		if (!started_ || doc_ < t) { return doc_ = scan(t); }
+		// Nothing in [t, doc_) matches: an untested doc_ is the first present ordinal from a target.
+		if (state_ == untested) { return doc_ = scan(doc_); }
+		return state_ == rejected ? doc_ = scan(doc_ + 1) : doc_;
+	}
+	bool two_phase() const noexcept override { return true; }
+	ordinal_t approx_next() override { return next(); }
+	// The lead's mean step, smoothed over about 16 candidates, picks the phase: under a dense
+	// lead the column leads by scanning, under a sparse one the lead does and doc_ waits for matches().
+	ordinal_t approx_advance(ordinal_t t) override {
 		if (started_ && doc_ >= t) { return doc_; }
-		return doc_ = scan(t);
+		steps_ += std::min(t - (started_ ? doc_ : 0), step_cap);
+		steps_ -= steps_ / 16;
+		return doc_ = steps_ < 16 * dense_step ? scan(t) : present(t);
+	}
+	bool matches() override {
+		if (state_ == untested) { state_ = source_->accept(std::string_view(slot_.value(doc_))) ? settled : rejected; }
+		return state_ == settled;
 	}
 	std::uint64_t cost() const noexcept override { return slot_.count(); }
 	double score() override { return source_->weight(std::string_view(slot_.value(doc_))); }
@@ -603,19 +625,32 @@ public:
 	std::unique_ptr<scorer> fresh() const override { return std::make_unique<source_scorer>(slot_, *source_); }
 
 private:
+	// settled: doc_ is a match or no_more_docs; untested: a present ordinal not yet tested.
+	enum : std::uint8_t { settled, untested, rejected };
+	static constexpr ordinal_t step_cap = 8 * dense_step;
+
 	ordinal_t scan(ordinal_t from) {
 		started_ = true;
+		state_ = settled;
 		for (ordinal_t d = slot_.next_present(from); d != no_more_docs; d = slot_.next_present(d + 1)) {
 			if (source_->accept(std::string_view(slot_.value(d)))) { return d; }
 		}
 		return no_more_docs;
+	}
+	ordinal_t present(ordinal_t from) {
+		started_ = true;
+		const ordinal_t d = slot_.next_present(from);
+		state_ = d == no_more_docs ? settled : untested;
+		return d;
 	}
 
 	Slot slot_;
 	const Source* source_;
 	double bound_;
 	ordinal_t doc_ = 0;
+	ordinal_t steps_ = 16 * step_cap;  // 16x the lead's mean step; a fresh scorer assumes a sparse lead
 	bool started_ = false;
+	std::uint8_t state_ = settled;
 };
 
 }  // namespace prospect
