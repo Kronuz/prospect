@@ -581,7 +581,7 @@ concept value_source = requires(const S s, std::string_view v) {
 // The documents whose value in a slot the source accepts, scored by the source's weight. Alone
 // it scans the column, stepping over the slot's present ordinals, so it costs the slot's count.
 // In a conjunction it is two-phase: under a sparse lead it tests only the lead's candidates;
-// under a dense one it scans ahead to the next accepted value (docs/perf/two-phase-source.md).
+// under a dense one it scans ahead, a bounded stretch at a time (docs/perf/two-phase-source.md).
 // A source that does not give max_weight (0) may weigh anything, so nothing is pruned on it.
 template <slot_values Slot, value_source Source>
 class source_scorer final : public scorer {
@@ -589,6 +589,9 @@ public:
 	// A lead stepping fewer ordinals than this per candidate, on average, is dense: scanning the
 	// column from its target costs less than testing each of its candidates.
 	static constexpr ordinal_t dense_step = 4;
+	// The most values one scan under a dense lead tests before handing back an untested ordinal:
+	// a burst of the lead inside a rejected stretch then costs at most this per candidate.
+	static constexpr unsigned scan_budget = 64;
 
 	source_scorer(Slot slot, const Source& source) : slot_(std::move(slot)), source_(&source) {
 		const double m = source.max_weight();
@@ -605,12 +608,12 @@ public:
 	bool two_phase() const noexcept override { return true; }
 	ordinal_t approx_next() override { return next(); }
 	// The lead's mean step, smoothed over about 16 candidates, picks the phase: under a dense
-	// lead the column leads by scanning, under a sparse one the lead does and doc_ waits for matches().
+	// lead the column leads by scanning ahead, under a sparse one the lead does and doc_ waits for matches().
 	ordinal_t approx_advance(ordinal_t t) override {
 		if (started_ && doc_ >= t) { return doc_; }
 		steps_ += std::min(t - (started_ ? doc_ : 0), step_cap);
 		steps_ -= steps_ / 16;
-		return doc_ = steps_ < 16 * dense_step ? scan(t) : present(t);
+		return doc_ = steps_ < 16 * dense_step ? ahead(t) : present(t);
 	}
 	bool matches() override {
 		if (state_ == untested) { state_ = source_->accept(std::string_view(slot_.value(doc_))) ? settled : rejected; }
@@ -636,6 +639,21 @@ private:
 			if (source_->accept(std::string_view(slot_.value(d)))) { return d; }
 		}
 		return no_more_docs;
+	}
+	// The first accepted ordinal from `from` within scan_budget present values, else the next
+	// present one untested: nothing before it matches either way.
+	ordinal_t ahead(ordinal_t from) {
+		started_ = true;
+		state_ = settled;
+		ordinal_t d = slot_.next_present(from);
+		for (unsigned n = 0; d != no_more_docs; d = slot_.next_present(d + 1), ++n) {
+			if (n == scan_budget) {
+				state_ = untested;
+				break;
+			}
+			if (source_->accept(std::string_view(slot_.value(d)))) { break; }
+		}
+		return d;
 	}
 	ordinal_t present(ordinal_t from) {
 		started_ = true;

@@ -21,9 +21,11 @@ choice in `approx_advance(t)` picks which phase leads:
 - **Sparse lead** (the lead's mean step at least `dense_step`, 4 ordinals): it returns the first present
   ordinal at or after `t`, untested; the conjunction aligns its other legs there, and `matches()` tests
   that one value. The column only confirms the lead's candidates.
-- **Dense lead** (mean step below 4): it scans from `t` to the next accepted value, as before, so the
-  conjunction leapfrogs the lead over a rejected stretch (before the range, past it) in one sequential
-  read of the column instead of testing each of the lead's many candidates.
+- **Dense lead** (mean step below 4): it scans ahead from `t`, at most 64 present values: the first
+  accepted one is returned settled, else the 64th's successor untested (nothing before it matches). The
+  conjunction leapfrogs the lead over a rejected stretch (before the range, past it) in sequential reads
+  of the column instead of testing each of the lead's many candidates, and a burst of a mid-frequency
+  lead inside a rejected stretch costs at most 64 values per candidate instead of a scan to the range.
 
 The mean step is the distance from the scorer's own position to each new target, each capped at 32
 ordinals, smoothed over about 16 candidates (`steps_ += step; steps_ -= steps_ / 16`), so a jump the scan
