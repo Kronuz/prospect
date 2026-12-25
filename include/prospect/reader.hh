@@ -553,12 +553,7 @@ private:
 	// part into the buffer's own bytes before the next document's hooks run, so nothing the
 	// buffer keeps points into the scratch, and the headers hold no bytes of their own.
 	static std::span<field_part> headers(part& p) {
-		thread_local std::vector<field_part> scratch;
-		if (p.fields.data() != scratch.data()) {
-			scratch.assign(p.fields.begin(), p.fields.end());
-			p.fields = scratch;
-		}
-		return scratch;
+		return {const_cast<field_part*>(p.fields.data()), p.fields.size()};
 	}
 	// One field part's checks (see validate).
 	static bool valid_field(const field_part& f) {
