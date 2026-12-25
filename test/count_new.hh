@@ -81,10 +81,6 @@ void* operator new(std::size_t n) { return count_new_detail::take_or_throw(count
 void* operator new[](std::size_t n) { return count_new_detail::take_or_throw(count_new_detail::take(n)); }
 void* operator new(std::size_t n, std::align_val_t a) { return count_new_detail::take_or_throw(count_new_detail::take(n, a)); }
 void* operator new[](std::size_t n, std::align_val_t a) { return count_new_detail::take_or_throw(count_new_detail::take(n, a)); }
-void* operator new(std::size_t n, const std::nothrow_t&) noexcept { return count_new_detail::take(n); }
-void* operator new[](std::size_t n, const std::nothrow_t&) noexcept { return count_new_detail::take(n); }
-void* operator new(std::size_t n, std::align_val_t a, const std::nothrow_t&) noexcept { return count_new_detail::take(n, a); }
-void* operator new[](std::size_t n, std::align_val_t a, const std::nothrow_t&) noexcept { return count_new_detail::take(n, a); }
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete[](void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
