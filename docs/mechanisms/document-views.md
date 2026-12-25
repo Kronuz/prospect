@@ -53,15 +53,8 @@ scratch goes.
 
 ## The merge's positions
 
-`inverted_plugin::merge` (merge.hh) collects each term's live postings from every input before
-it remaps and sorts them. Their positions go into one flat buffer for the whole merge: a posting
-holds its (offset, count) in it, and the buffer and the postings are cleared per term with their
-capacity kept. `positions_reader::append` decodes a posting's positions straight into that
-buffer, so a merge allocates per term at most (each input's readers), never per posting.
-`positions_reader::read` keeps its own buffer for the query path.
-
-The merged bytes are the same as before the buffer: the output is built from the same postings
-in the same order.
+A merge's positions go through one flat buffer and one positions reader per input:
+[merge-positions.md](merge-positions.md) has the buffer, its lifetime and the reader's contract.
 
 ## Tests
 
