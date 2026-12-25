@@ -75,6 +75,7 @@ std::uint64_t applying(std::size_t threads, std::size_t terms, std::size_t docs)
 
 int main() {
 	constexpr std::size_t docs = 400, few = 16, terms = 128;
+	CHECK(count_news_counts());  // the counter sees this build's allocations
 	for (std::size_t threads : {std::size_t(1), std::size_t(2)}) {
 		const std::uint64_t base = applying(threads, few, docs), many = applying(threads, terms, docs);
 		const std::uint64_t added = many > base ? many - base : 0, more_terms = docs * (terms - few);

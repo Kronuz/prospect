@@ -89,6 +89,7 @@ std::uint64_t fnv1a(std::string_view s) {
 
 int main(int argc, char** argv) {
 	const std::string_view mode = argc > 1 ? argv[1] : "all";
+	CHECK(count_news_counts());  // the counter sees this build's allocations
 	if (mode == "digest" || mode == "all") {
 		const merged m = merge_two(1500, 4);
 		if (argc > 2) {  // the merged bytes, to compare

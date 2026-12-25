@@ -77,3 +77,9 @@ in the same order.
   merge wrote at prospect:4e676ab. `merge_positions_test counted`: the same documents with four
   times the postings, under one allocation per 20 more postings (what remains is per block of
   postings and the buffers' growth; strata's per-document key map cancels).
+- Counting (`test/count_new.hh`): a plain build replaces every form of `operator new`, nothrow
+  and aligned included; under ASan or TSan the sanitizer owns `operator new`, so its allocator's
+  malloc hooks count instead. Both tests first check that the counter sees a plain, an aligned
+  and a nothrow new, so a counter that misses a form fails rather than passing on zero.
+- `document_views_test`'s titles carry the empty term now and then: its view has no data, which
+  the inverter copies only when the term has bytes.
