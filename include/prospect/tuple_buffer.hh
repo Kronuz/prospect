@@ -303,7 +303,7 @@ public:
 		docids_.push_back(docid);
 		versions_.push_back(version);
 		lengths_.push_back(total_length ? *total_length : std::uint32_t(given_length + split_words));
-		keys_ += key;
+		key_views_.push_back(key);
 		key_ends_.push_back(keys_.size());
 		texts_.push_back(base);
 		stored_ += stored;
@@ -340,8 +340,7 @@ public:
 		return std::string_view(stored_).substr(begin, stored_ends_.at(ord) - begin);
 	}
 	std::string_view key(ordinal_t ord) const {
-		const std::uint64_t begin = ord ? key_ends_.at(ord - 1) : 0;
-		return std::string_view(keys_).substr(begin, key_ends_.at(ord) - begin);
+		return key_views_.at(ord);
 	}
 
 	// Writes to `out` the segment of the documents at `order` (ordinals, docids increasing),
@@ -735,6 +734,7 @@ private:
 	// Per document.
 	std::vector<std::uint64_t> docids_, versions_;
 	std::vector<std::uint32_t> lengths_;
+	std::vector<std::string_view> key_views_;
 	std::string keys_;  // the documents' keys (F8), each ending at its key_ends_
 	std::vector<std::uint64_t> key_ends_;
 	std::string stored_;
