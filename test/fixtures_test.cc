@@ -376,7 +376,9 @@ int main() {
 		}
 		bool bumped = true;
 		for (int i = 0; i < 2; ++i) {
-			if (now[i].hash != was[i].hash && now[i].version == was[i].version) {
+			// The manifest log names its segments' version, so a segments bump re-pins the files' too.
+			const bool segments_bumped = i == 1 && now[0].version != was[0].version;
+			if (now[i].hash != was[i].hash && now[i].version == was[i].version && !segments_bumped) {
 				std::fprintf(stderr, "pre_freeze.txt: the %s fixtures changed without a pre-freeze bump (C17)\n", names[i]);
 				bumped = false;
 			}

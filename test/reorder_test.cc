@@ -320,8 +320,9 @@ int main() {
 			(void)merge_segments(src, id, out, spill, {.order = order, .records = &records});
 		}
 		CHECK(out_bytes[0] == out_bytes[1]);
-		const std::uint64_t h = xxh64::hash(out_bytes[0]);
-		constexpr std::uint64_t pinned = 0x37a08d24302e04a7ull;  // strata format 0x8000000D's bytes
+		// Past strata's prefix, whose bytes 8 to 15 are its format version and their CRC.
+		const std::uint64_t h = xxh64::hash(std::string_view(out_bytes[0]).substr(strata::format::prefix_size));
+		constexpr std::uint64_t pinned = 0x08bd84ce840e6fe7ull;  // the same at prospect:4e676ab
 		if (h != pinned) { std::fprintf(stderr, "T7: reordering merge hash %016llx\n", (unsigned long long)h); }
 		CHECK(h == pinned);
 	}
