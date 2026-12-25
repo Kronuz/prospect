@@ -663,7 +663,7 @@ inline void inverted_plugin::decode_part(files::detail::reader& in, part& p, vie
 		f.tokens = tokens;
 		const std::span<term_entry> terms = s.take<term_entry>(in.count(3));
 		for (term_entry& t : terms) {
-			t.term = in.sized();
+			t.term = s.copy(std::string(in.sized()));
 			t.wdf = in.u32();
 			const std::span<std::uint32_t> positions = s.take<std::uint32_t>(in.count(1));
 			for (std::uint32_t& q : positions) { q = in.u32(); }
