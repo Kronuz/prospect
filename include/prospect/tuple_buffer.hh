@@ -294,7 +294,7 @@ public:
 		}
 		char* at = base + text_bytes;
 		for (const auto& in : terms) {
-			std::memcpy(at, in.term.data(), in.term.size());
+			if (!in.term.empty()) { std::memcpy(at, in.term.data(), in.term.size()); }
 			side_.push_back({at, std::uint32_t(in.term.size()), in.wdf, std::uint32_t(in.positions.size()), positions_.size()}, memory);
 			for (auto p : in.positions) { positions_.push_back(p, memory); }
 			push(set_for(in.field), tuple(tuple_detail::hash(at, in.term.size()) & hash_mask, ord, std::uint32_t(side_.size() - 1), long_term));

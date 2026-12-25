@@ -74,6 +74,7 @@ owned_document random_document(std::mt19937_64& r, const std::string& key) {
 	}
 	if (r() % 2) {
 		auto& title = d.field(strata::field_ref::declared(1));
+		if (r() % 3 == 0) { title.terms.push_back({"", 1, {1}}); }  // the empty term: a view with no data
 		title.terms.push_back({"t" + std::to_string(r() % 9), 1, {1}});
 		title.length = 1;
 	}
