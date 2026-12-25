@@ -15,7 +15,7 @@ FetchContent_Declare(termdict GIT_REPOSITORY https://github.com/Kronuz/termdict.
 FetchContent_Declare(completion GIT_REPOSITORY https://github.com/Kronuz/completion.git GIT_TAG 9289796612910bf2cb95d2cfa98094e46ae6a85e)
 # journal, ahead of strata's own pin: current main.
 FetchContent_Declare(journal GIT_REPOSITORY https://github.com/Kronuz/journal.git GIT_TAG 496f8beab756627beadf873c63e313bc269db701)
-FetchContent_Declare(strata GIT_REPOSITORY https://github.com/Kronuz/strata.git GIT_TAG 4fdfaa23c4ee6617cc872aa0041ee9cf2734fec3)
+FetchContent_Declare(strata GIT_REPOSITORY https://github.com/Kronuz/strata.git GIT_TAG 159c2ff682084e07862da23d76687b3fdeadff10)
 FetchContent_MakeAvailable(strata)
 # Search's own building blocks (Kronuz libraries), each pinned to the commit its gate numbers
 # were measured at.

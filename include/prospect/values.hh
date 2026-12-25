@@ -54,10 +54,11 @@ namespace prospect {
 
 class values_builder;
 
-// One document's value for a slot.
+// One document's value for a slot, its bytes borrowed until index::apply returns
+// (docs/mechanisms/document-views.md).
 struct slot_value {
 	std::uint32_t slot = 0;
-	std::string bytes;
+	std::string_view bytes;
 };
 
 namespace values_format {
@@ -101,16 +102,7 @@ struct values_plugin {
 	// What a document carries for it (L10): its values by strictly increasing slot, each slot
 	// once. An empty value is a present value.
 	struct part {
-		std::vector<slot_value> values;
-		// Sets the slot's value, replacing an earlier one (Xapian's add_value), keeping slot order.
-		void set(std::uint32_t slot, std::string bytes) {
-			auto it = std::lower_bound(values.begin(), values.end(), slot, [](const slot_value& v, std::uint32_t s) { return v.slot < s; });
-			if (it != values.end() && it->slot == slot) {
-				it->bytes = std::move(bytes);
-			} else {
-				values.insert(it, slot_value{slot, std::move(bytes)});
-			}
-		}
+		std::span<const slot_value> values;
 	};
 	// Stage 1: slots strictly increase and avoid the reserved one; each value and all of a
 	// document's together are within the limit.
@@ -137,6 +129,20 @@ struct values_plugin {
 		std::uint64_t n = 0;
 		for (const auto& v : p.values) { n += v.bytes.size() + 4; }
 		return n;
+	}
+	// The command codec's hooks (strata command.hh), which a whole record's copy goes through:
+	// [count][slot, bytes] per value; a decode's bytes are views of its input.
+	static void encode_part(std::string& out, const part& p) {
+		files::detail::put(out, p.values.size());
+		for (const slot_value& v : p.values) {
+			files::detail::put(out, v.slot);
+			files::detail::put_bytes(out, v.bytes);
+		}
+	}
+	static void decode_part(files::detail::reader& in, part& p, view_storage& s) {
+		const std::span<slot_value> values = s.take<slot_value>(in.count(2));
+		for (slot_value& v : values) { v = {in.u32(), in.sized()}; }
+		p.values = values;
 	}
 
 	// One slot's column in one segment: the value of each ordinal that has one, and the

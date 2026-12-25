@@ -55,11 +55,13 @@ namespace prospect {
 
 static_assert(docset::no_more_docs == no_more_docs, "the ordinal sentinel is docset's");
 
-// One term of a document as the host builds it; terms are unique within a document.
+// One term of a document as the host builds it; terms are unique within a document. Like every
+// byte and array of a document, its term and positions are borrowed until index::apply returns
+// (docs/mechanisms/document-views.md).
 struct term_entry {
-	std::string term;
+	std::string_view term;
 	std::uint32_t wdf = 1;
-	std::vector<std::uint32_t> positions;
+	std::span<const std::uint32_t> positions;
 };
 // A token of a document's text: the term at [offset, offset + size) of the text, at a position.
 struct text_token {
@@ -167,10 +169,10 @@ struct inverted_plugin {
 	// its length. `length` is the host's sum of the wdf of the field's terms.
 	struct field_part {
 		field_ref field;
-		std::vector<term_entry> terms;
+		std::span<const term_entry> terms;
 		std::uint32_t length = 0;
-		std::string text;
-		std::vector<text_token> tokens;
+		std::string_view text;
+		std::span<const text_token> tokens;
 		bool split_text = false;
 		// The host guarantees what valid_field checks of `terms` (each within the term limit, none
 		// twice, positions strictly increasing) and the part has no text or tokens: stage 1 skips
@@ -181,18 +183,9 @@ struct inverted_plugin {
 	// A document's terms by field. Its length is the host's total, which defaults to the sum
 	// of its parts' lengths (D5): Xapiand passes the sum of every wdf, its id term's included.
 	struct part {
-		std::vector<field_part> fields;
+		std::span<const field_part> fields;
 		std::optional<std::uint32_t> length;
-		// The part naming `ref`, added empty when absent.
-		field_part& field(field_ref ref = field_ref::declared(0)) {
-			for (auto& f : fields) {
-				if (f.field == ref) { return f; }
-			}
-			fields.emplace_back();
-			fields.back().field = ref;
-			return fields.back();
-		}
-		// The same without adding: an empty part when the document has none for `ref`.
+		// The part naming `ref`: an empty part when the document has none for it.
 		const field_part& field(field_ref ref = field_ref::declared(0)) const {
 			static const field_part none;
 			for (const auto& f : fields) {
@@ -227,9 +220,10 @@ struct inverted_plugin {
 		}
 		return document_length(p) <= std::numeric_limits<std::uint32_t>::max();
 	}
-	// Rewrites every field reference to the id it resolved to (the buffer stores ids).
+	// Rewrites every field reference to the id it resolved to (the buffer stores ids), in the
+	// hooks' header scratch.
 	static void resolve(part& p, const field_resolution& r) {
-		for (auto& f : p.fields) {
+		for (auto& f : headers(p)) {
 			if (const auto id = r.resolve(f.field)) { f.field = field_ref::id(*id); }
 		}
 	}
@@ -260,12 +254,17 @@ struct inverted_plugin {
 	using inverter = inverting_buffer;
 	// Norms are a sub-structure of inverted: a segment cannot hold them without it (F4).
 	static bool consistent(format::structure_bits s) noexcept { return !(s & format::bit::norms) || (s & format::bit::inverted); }
-	// A document as the index buffers it: a text split at spaces has its length counted now.
+	// A document as the index buffers it: a text split at spaces has its length counted now, in
+	// the hooks' header scratch.
 	static void buffered(part& p) {
-		for (auto& f : p.fields) {
+		for (auto& f : headers(p)) {
 			if (f.split_text) { f.length = std::uint32_t(text_detail::count_words(f.text).words); }
 		}
 	}
+	// The command codec's hooks (strata command.hh), which a whole record's copy goes through:
+	// [length + 1, or 0][fields], each field [ref kind][ref n][length][flags][text][tokens][terms].
+	static void encode_part(std::string& out, const part& p);
+	static void decode_part(files::detail::reader& in, part& p, view_storage& s);
 	// The bytes of its statistics at the head of term_index (F7).
 	static constexpr std::size_t statistics_size = 20;
 	// Its sections are F3's rows owned by it; its bits are F4's (L4).
@@ -549,6 +548,18 @@ struct inverted_plugin {
 	}
 
 private:
+	// The part's field headers in this thread's scratch, copied there by the first hook to run on
+	// the document, so the hooks rewrite them there and never the caller's. strata encodes the
+	// part into the buffer's own bytes before the next document's hooks run, so nothing the
+	// buffer keeps points into the scratch, and the headers hold no bytes of their own.
+	static std::span<field_part> headers(part& p) {
+		thread_local std::vector<field_part> scratch;
+		if (p.fields.data() != scratch.data()) {
+			scratch.assign(p.fields.begin(), p.fields.end());
+			p.fields = scratch;
+		}
+		return scratch;
+	}
 	// One field part's checks (see validate).
 	static bool valid_field(const field_part& f) {
 		thread_local std::vector<std::string_view> terms;  // sorted, to find repeats
@@ -602,18 +613,66 @@ private:
 };
 
 using document = basic_document<search_layout>;
-namespace detail {
-struct document_fields {  // the document's fields, with the inverter's text inputs
-	std::string key;
-	std::vector<inverted_plugin::field_part> fields;
-	std::optional<std::uint32_t> length;
-	std::string stored;
-	std::vector<slot_value> values;
-};
-}  // namespace detail
-// doc_bytes reads it at more than one flush thread, so those flush points depend on it; at
-// one, the charge is the tuple buffer's (R30).
-static_assert(sizeof(document) == sizeof(detail::document_fields), "doc_bytes at more than one flush thread depends on it");
+// A document is views (term_entry and the parts' headers): copies of it allocate nothing, and a
+// decode takes its arrays from a view_storage.
+static_assert(std::is_trivially_copyable_v<term_entry> && std::is_trivially_copyable_v<inverted_plugin::field_part> && std::is_trivially_copyable_v<text_token>);
+
+inline void inverted_plugin::encode_part(std::string& out, const part& p) {
+	using files::detail::put;
+	put(out, p.length ? std::uint64_t(*p.length) + 1 : 0);
+	put(out, p.fields.size());
+	for (const field_part& f : p.fields) {
+		out.push_back(char(f.field.type));
+		put(out, f.field.n);
+		put(out, f.length);
+		out.push_back(char((f.split_text ? 1 : 0) | (f.checked ? 2 : 0)));
+		files::detail::put_bytes(out, f.text);
+		put(out, f.tokens.size());
+		for (const text_token& tk : f.tokens) {
+			put(out, tk.offset);
+			put(out, tk.size);
+			put(out, tk.position);
+		}
+		put(out, f.terms.size());
+		for (const term_entry& t : f.terms) {
+			files::detail::put_bytes(out, t.term);
+			put(out, t.wdf);
+			put(out, t.positions.size());
+			for (const std::uint32_t q : t.positions) { put(out, q); }
+		}
+	}
+}
+// The bytes are views of the input, the arrays taken from `s`; bytes no encoding produces throw.
+inline void inverted_plugin::decode_part(files::detail::reader& in, part& p, view_storage& s) {
+	const std::uint64_t length = in.get();
+	if (length > std::uint64_t(std::numeric_limits<std::uint32_t>::max()) + 1) { in.bad("document length"); }
+	p.length = length ? std::optional<std::uint32_t>(std::uint32_t(length - 1)) : std::nullopt;
+	const std::span<field_part> fields = s.take<field_part>(in.count(7));  // a field's least bytes
+	for (field_part& f : fields) {
+		const std::uint8_t kind = std::uint8_t(in.bytes(1)[0]);
+		if (kind > field_ref::id_of) { in.bad("field reference"); }
+		f.field = {field_ref::by(kind), in.u32()};
+		f.length = in.u32();
+		const std::uint8_t flags = std::uint8_t(in.bytes(1)[0]);
+		if (flags > 3) { in.bad("field flags"); }
+		f.split_text = flags & 1;
+		f.checked = flags & 2;
+		f.text = in.sized();
+		const std::span<text_token> tokens = s.take<text_token>(in.count(3));
+		for (text_token& tk : tokens) { tk = {in.u32(), in.u32(), in.u32()}; }
+		f.tokens = tokens;
+		const std::span<term_entry> terms = s.take<term_entry>(in.count(3));
+		for (term_entry& t : terms) {
+			t.term = in.sized();
+			t.wdf = in.u32();
+			const std::span<std::uint32_t> positions = s.take<std::uint32_t>(in.count(1));
+			for (std::uint32_t& q : positions) { q = in.u32(); }
+			t.positions = positions;
+		}
+		f.terms = terms;
+	}
+	p.fields = fields;
+}
 
 // Readers hold views of the file and pointers into heap-held state, so a segment moves
 // without leaving one dangling (layers.md L3).
@@ -1546,13 +1605,41 @@ public:
 
 	// The positions of the iterator's current document, ascending.
 	void read(postings_iterator& it, std::vector<std::uint32_t>& out) {
-		const auto got = read(it);
-		out.assign(got.begin(), got.end());
+		out.clear();
+		(void)append(it, out);
+	}
+
+	// The same, appended to the caller's buffer, which grows by their count (returned).
+	std::uint32_t append(postings_iterator& it, std::vector<std::uint32_t>& out) {
+		if (none_) { return 0; }
+		const run r = locate(it);
+		const std::size_t at = out.size();
+		out.resize(at + r.count);
+		decode(r, out.data() + at);
+		return r.count;
 	}
 
 	// The same, in a buffer the reader owns until its next read.
 	std::span<const std::uint32_t> read(postings_iterator& it) {
 		if (none_) { return {}; }
+		const run r = locate(it);
+		if (r.count > out_size_) {
+			out_size_ = std::max<std::size_t>(r.count, 2 * out_size_);
+			out_ = std::make_unique_for_overwrite<std::uint32_t[]>(out_size_);
+		}
+		decode(r, out_.get());
+		return {out_.get(), r.count};
+	}
+
+private:
+	// The current document's positions: where its block's positions start, the index of its
+	// first in the term's stream, and their count.
+	struct run {
+		postings_iterator::position_start start;
+		std::uint64_t first;
+		std::uint32_t count;
+	};
+	run locate(postings_iterator& it) {
 		const auto start = it.positions_start();
 		const std::uint32_t* counts = it.info().flags & format::counts_are_wdf ? it.wdfs() : this->counts(it.in_tail(), start.count_offset);
 		const std::uint64_t first = it.position_index(counts);
@@ -1561,25 +1648,22 @@ public:
 		// positions each and a tail position takes at least a byte.
 		const std::uint64_t limit = full_blocks_ * format::block + std::uint64_t(end_ - tail_);
 		if (count > max_count_ || first > limit || count > limit - first) { corrupt("position count"); }
-		if (count > out_size_) {
-			out_size_ = std::max<std::size_t>(count, 2 * out_size_);
-			out_ = std::make_unique_for_overwrite<std::uint32_t[]>(out_size_);
-		}
+		return {start, first, count};
+	}
+	// Decodes the run's positions into o: spans of full blocks, then the tail.
+	void decode(const run& r, std::uint32_t* o) {
+		const std::uint64_t first = r.first, count = r.count;
 		std::uint32_t at = 0;
 		std::uint64_t i = first;
-		std::uint32_t* o = out_.get();
-		// Spans of full blocks, then the tail.
 		while (i < first + count && i / format::block < full_blocks_) {
 			const std::uint64_t j = i / format::block;
-			if (decoded_block_ != j) { decode_block(j, start); }
+			if (decoded_block_ != j) { decode_block(j, r.start); }
 			const std::uint64_t stop = std::min<std::uint64_t>(first + count, (j + 1) * format::block);
 			for (const std::uint32_t* v = block_buf_ + i % format::block; i < stop; ++i) { *o++ = at += *v++; }
 		}
 		for (; i < first + count; ++i) { *o++ = at += tail_value(i); }
-		return {out_.get(), count};
 	}
 
-private:
 	const std::uint32_t* counts(bool tail, std::uint64_t offset) {
 		if (tail) { return count_tail_.data(); }
 		if (decoded_counts_ != offset) {
@@ -1697,7 +1781,7 @@ void inverted_plugin::records(std::uint64_t docid, const part& p, Emit&& emit) {
 		return key;
 	};
 	for (const auto& f : p.fields) {
-		for (const auto& t : f.terms) { postings[key_of(f, t.term)] = {t.wdf, t.positions}; }
+		for (const auto& t : f.terms) { postings[key_of(f, t.term)] = {t.wdf, {t.positions.begin(), t.positions.end()}}; }
 		const std::string_view text = f.text;
 		std::uint32_t position = 0;
 		if (f.split_text) {

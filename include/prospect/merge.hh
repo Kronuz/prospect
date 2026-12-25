@@ -38,12 +38,16 @@ inline built inverted_plugin::merge(const merge_context& m, std::span<const read
 	std::vector<fielddict::field_plan> plan;
 	for (auto& [field, p] : by_field) { plan.push_back(p); }
 	std::string current;
+	// The term's postings and, in one buffer for the whole merge, their absolute positions: a
+	// posting's are positions[at, at + count). Both are cleared per term and keep their capacity.
 	struct posting {
 		ordinal_t ord;
 		std::uint32_t wdf;
-		std::vector<std::uint32_t> positions;  // absolute
+		std::uint32_t count;
+		std::uint64_t at;
 	};
 	std::vector<posting> postings;
+	std::vector<std::uint32_t> positions;
 	std::uint64_t charged = 0;  // the per-term postings' high-water mark
 	b.finish(sink, sink.held(), std::move(plan), [&](term_postings& tp) -> std::optional<std::string_view> {
 		for (;;) {
@@ -61,6 +65,7 @@ inline built inverted_plugin::merge(const merge_context& m, std::span<const read
 			current += terms[first].term();
 			const std::string_view term = std::string_view(current).substr(current.size() - terms[first].term().size());
 			postings.clear();
+			positions.clear();
 			for (std::size_t s = 0; s < in.size(); ++s) {
 				if (!more[s] || terms[s].field() != field || terms[s].term() != term) { continue; }
 				const format::term_info info = terms[s].info();
@@ -69,14 +74,14 @@ inline built inverted_plugin::merge(const merge_context& m, std::span<const read
 				positions_reader pr(*in[s], info);
 				for (ordinal_t o = it.next(); o != no_more_docs; o = it.next()) {
 					if (!m.inputs[s].live(o)) { continue; }
-					const auto p = pr.read(it);
-					postings.push_back({m.inputs[s].new_ordinal[o], it.wdf(), std::vector<std::uint32_t>(p.begin(), p.end())});
+					const std::uint64_t at = positions.size();
+					const std::uint32_t count = pr.append(it, positions);
+					postings.push_back({m.inputs[s].new_ordinal[o], it.wdf(), count, at});
 				}
 			}
 			if (postings.empty()) { continue; }  // only deleted documents held it
 			if (m.memory) {
-				std::uint64_t now = postings.capacity() * sizeof(posting);
-				for (const auto& p : postings) { now += p.positions.capacity() * sizeof(std::uint32_t); }
+				const std::uint64_t now = postings.capacity() * sizeof(posting) + positions.capacity() * sizeof(std::uint32_t);
 				if (now > charged) {
 					m.memory->grow(now - charged);
 					charged = now;
@@ -85,15 +90,15 @@ inline built inverted_plugin::merge(const merge_context& m, std::span<const read
 			std::sort(postings.begin(), postings.end(), [](const posting& a, const posting& b) { return a.ord < b.ord; });
 			tp.clear();
 			for (const auto& p : postings) {
-				if (!p.positions.empty()) { tp.any_positions = true; }
+				if (p.count) { tp.any_positions = true; }
 				tp.ords.push_back(p.ord);
 				tp.wdfs.push_back(p.wdf);
-				tp.counts.push_back(std::uint32_t(p.positions.size()));
+				tp.counts.push_back(p.count);
 				tp.cf += p.wdf;
 				if (p.wdf) { tp.all_zero_wdf = false; }
-				if (p.positions.size() != p.wdf) { tp.counts_are_wdf = false; }
+				if (p.count != p.wdf) { tp.counts_are_wdf = false; }
 				std::uint32_t prev = 0;
-				for (auto q : p.positions) {
+				for (const std::uint32_t q : std::span(positions).subspan(p.at, p.count)) {
 					tp.positions.push_back(q - prev);
 					prev = q;
 				}

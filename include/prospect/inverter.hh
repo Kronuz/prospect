@@ -21,8 +21,8 @@ namespace prospect {
 class inverting_buffer : public detail::tuple_buffer {
 public:
 	// A document that passed stage 1, each field's terms and tokens or split text inverted under
-	// the id `res` gives its reference; returns its ordinal. `key` is borrowed from the
-	// transaction until the next flush.
+	// the id `res` gives its reference; returns its ordinal. The document and `key` are borrowed
+	// until apply returns: the tuple buffer and the values copy what they keep.
 	ordinal_t add(std::uint64_t docid, std::uint64_t version, std::string_view key, const document& d, const field_resolution& res) {
 		terms_in_.clear();
 		texts_in_.clear();
@@ -98,7 +98,7 @@ public:
 private:
 	// The document's values, kept beside the buffer's columns: only documents with values take
 	// an entry, so a buffer of documents without them holds nothing here.
-	void keep_values(ordinal_t ord, const std::vector<slot_value>& values) {
+	void keep_values(ordinal_t ord, std::span<const slot_value> values) {
 		value_docs_.push_back(ord);
 		for (const auto& v : values) {
 			value_bytes_ += v.bytes;

@@ -1,6 +1,7 @@
 // The index on faultfs: keys and versions, replace and delete, atomic transactions,
 // explicit docids, replayed positions, commits surviving crashes, fencing, ENOSPC
 // recovery, retention, and fail-closed opens.
+#include "owned_document.hh"
 #include "text_field.hh"
 #include "prospect/index.hh"
 #include "faultlab/faultfs.h"
@@ -30,10 +31,17 @@ static int failures = 0;
 using namespace prospect;
 using kv = std::pair<std::uint64_t, std::uint64_t>;
 
+// `n` random bytes (incompressible), kept for the process.
+static std::string_view random_bytes(std::mt19937_64& r, std::size_t n) {
+	std::string s(n, '\0');
+	for (auto& c : s) { c = char(r()); }
+	return kept(s);
+}
+
 static const std::array<char, 16> uuid = {'s', 't', 'r', 'a', 't', 'a', '-', 't', 'e', 's', 't', '-', 'u', 'u', 'i', 'd'};
 
-static document doc(const std::string& key, const std::string& body, std::uint32_t pos = 1) {
-	document d;
+static owned_document doc(const std::string& key, const std::string& body, std::uint32_t pos = 1) {
+	owned_document d;
 	d.key = key;
 	d.field().terms.push_back({body, 1, {pos}});
 	d.length = 1;
@@ -43,21 +51,21 @@ static document doc(const std::string& key, const std::string& body, std::uint32
 static operation add(const std::string& key, const std::string& body) {
 	operation o;
 	o.type = operation::add;
-	o.doc = doc(key, body);
+	o.doc = kept(doc(key, body));
 	return o;
 }
 static operation replace(const std::string& key, const std::string& body, std::optional<std::uint64_t> expected = std::nullopt) {
 	operation o;
 	o.type = operation::replace_key;
-	o.key = key;
-	o.doc = doc(key, body);
+	o.key = kept(key);
+	o.doc = kept(doc(key, body));
 	o.expected_version = expected;
 	return o;
 }
 static operation erase(const std::string& key) {
 	operation o;
 	o.type = operation::delete_key;
-	o.key = key;
+	o.key = kept(key);
 	return o;
 }
 static transaction tx(std::vector<operation> ops) {
@@ -212,14 +220,14 @@ int main() {
 		CHECK(!ix.find_key("Qx") && ix.find_key("Qa") == kv(1, 2) && ix.last_docid() == last);
 		CHECK(ix.buffered_count() == 2);  // the original and its replacement; nothing of the rejected one
 		// Invalid documents and a repeated key reject.
-		document bad = doc("Qy", "dup");
+		owned_document bad = doc("Qy", "dup");
 		bad.field().terms.push_back({"dup", 1, {2}});
 		operation o;
-		o.doc = bad;
+		o.doc = kept(bad);
 		CHECK(ix.apply(tx({o}), {}).result == verdict::invalid);
-		document two_keys = doc("Qy", "y");
+		owned_document two_keys = doc("Qy", "y");
 		two_keys.field(strata::field_ref::declared(7)).terms.push_back({"Qz", 0, {}});  // a field the transaction does not declare: invalid
-		o.doc = two_keys;
+		o.doc = kept(two_keys);
 		CHECK(ix.apply(tx({o}), {}).result == verdict::invalid);
 		CHECK(ix.apply(tx({add("Qa", "again")}), {}).result == verdict::version_conflict);
 		// The reserved metadata prefix is the engine's (F20, F13-R49): a host's set_meta or
@@ -243,7 +251,7 @@ int main() {
 	// does a token repeating a terms entry.
 	{
 		auto tokens = [](const std::string& key, const std::string& text) {
-			document d;
+			owned_document d;
 			d.key = key;
 			d.field().text = text;
 			std::uint32_t pos = 0;
@@ -258,8 +266,8 @@ int main() {
 			return d;
 		};
 		auto grouped = [&](const std::string& key, const std::string& text) {
-			document t = tokens(key, text);
-			document d;
+			owned_document t = tokens(key, text);
+			owned_document d;
 			d.key = t.key;
 			d.field().terms = t.field().terms;
 			std::map<std::string, std::vector<std::uint32_t>> by_term;
@@ -281,9 +289,9 @@ int main() {
 				const std::string key = "Q" + std::to_string(r() % 150);
 				operation oa, ob;
 				oa.type = ob.type = operation::replace_key;
-				oa.key = ob.key = key;
-				oa.doc = tokens(key, text);
-				ob.doc = grouped(key, text);
+				oa.key = ob.key = kept(key);
+				oa.doc = kept(tokens(key, text));
+				ob.doc = kept(grouped(key, text));
 				CHECK(a.apply(tx({oa}), {}).result == verdict::accepted && b.apply(tx({ob}), {}).result == verdict::accepted);
 			}
 			CHECK(a.digest() == b.digest());
@@ -292,12 +300,12 @@ int main() {
 		}
 		a.commit(), b.commit();
 		CHECK(contents(a) == contents(b));
-		auto rejects = [&](document d) {
+		auto rejects = [&](owned_document d) {
 			operation o;
-			o.doc = std::move(d);
+			o.doc = kept(d);
 			return a.apply(tx({o}), {}).result == verdict::invalid;
 		};
-		document d = tokens("Qk", "one two");
+		owned_document d = tokens("Qk", "one two");
 		d.field().tokens[1].size = 0;
 		CHECK(rejects(d));
 		d = tokens("Qk", "one two");
@@ -316,7 +324,7 @@ int main() {
 		d = tokens("Qk", "one two");
 		d.field().terms.push_back({"three", 1, {9}});
 		operation o;
-		o.doc = d;
+		o.doc = kept(d);
 		CHECK(a.apply(tx({o}), {}).result == verdict::accepted);
 	}
 	// Inversion on arrival (one flush thread) writes the bytes of documents buffered whole
@@ -331,7 +339,7 @@ int main() {
 			return out;
 		};
 		auto token_doc = [](const std::string& key, const std::string& text) {
-			document d;
+			owned_document d;
 			d.key = key;
 			d.field().text = text;
 			std::uint32_t pos = 0;
@@ -348,7 +356,7 @@ int main() {
 		// The same words split by the index: buffered whole at two threads, so the digest
 		// splits them (inverted_plugin::records, FM3) and the flush calls add_split.
 		auto split_doc = [](const std::string& key, const std::string& text) {
-			document d;
+			owned_document d;
 			d.key = key;
 			d.field().text = text;
 			d.field().split_text = true;
@@ -376,11 +384,11 @@ int main() {
 						switch (r() % 8) {
 						case 0: o = erase(key); break;
 						case 1: o.type = operation::delete_docid, o.docid = 1 + r() % 400; break;
-						case 2: o.type = operation::replace_docid, o.docid = 1 + r() % 400, o.doc = token_doc("", text); break;
+						case 2: o.type = operation::replace_docid, o.docid = 1 + r() % 400, o.doc = kept(token_doc("", text)); break;
 						case 3: o = add("", text); break;
 						case 4: o = replace(key, text, r() % 4 ? std::nullopt : std::optional<std::uint64_t>(r() % 3)); break;
 						default:
-							o.type = operation::replace_key, o.key = key, o.doc = r() % 2 ? token_doc(key, text) : split_doc(key, text);
+							o.type = operation::replace_key, o.key = kept(key), o.doc = kept(r() % 2 ? token_doc(key, text) : split_doc(key, text));
 							break;
 						}
 						ops.push_back(std::move(o));
@@ -410,7 +418,7 @@ int main() {
 			return out;
 		};
 		auto doc_of = [](const std::string& key, const std::string& text, bool split) {
-			document d;
+			owned_document d;
 			d.key = key;
 			d.field().text = text;
 			d.stored = key + text;
@@ -446,9 +454,9 @@ int main() {
 					const std::string key = "Q" + std::to_string(r() % 100);
 					operation split, given;
 					split.type = given.type = operation::replace_key;
-					split.key = given.key = key;
-					split.doc = doc_of(key, text, true);
-					given.doc = doc_of(key, text, false);
+					split.key = given.key = kept(key);
+					split.doc = kept(doc_of(key, text, true));
+					given.doc = kept(doc_of(key, text, false));
 					CHECK(a.apply(tx({split}), {}).result == verdict::accepted);
 					CHECK(b.apply(tx({given}), {}).result == verdict::accepted);
 					CHECK(c.apply(tx({split}), {}).result == verdict::accepted);
@@ -458,15 +466,15 @@ int main() {
 			}
 			a.commit(), b.commit(), c.commit();
 			CHECK(seg_files(fa) == seg_files(fb) && seg_files(fc) == seg_files(fb));
-			auto rejects = [&](document d) {
+			auto rejects = [&](owned_document d) {
 				operation o;
-				o.doc = std::move(d);
+				o.doc = kept(d);
 				return a.apply(tx({o}), {}).result == verdict::invalid;
 			};
 			CHECK(!rejects(doc_of("Qk1", "one Qtwo", true)));  // a word is a term of its field whatever its bytes
 			CHECK(!rejects(doc_of("Qk2", "Qone two", true)));
 			CHECK(!rejects(doc_of("Qk3", "one  Q", true)));
-			document d = doc_of("Qk", "one two", true);
+			owned_document d = doc_of("Qk", "one two", true);
 			d.field().terms.push_back({"two", 1, {9}});
 			CHECK(rejects(d));
 			d = doc_of("Qk", "one two", true);
@@ -476,7 +484,7 @@ int main() {
 			d.field().length = 2;  // the index counts a split text's length
 			CHECK(rejects(d));
 			operation o;
-			o.doc = doc_of("Qk", "oneQtwo three", true);
+			o.doc = kept(doc_of("Qk", "oneQtwo three", true));
 			CHECK(a.apply(tx({o}), {}).result == verdict::accepted);
 		}
 	}
@@ -515,10 +523,10 @@ int main() {
 		for (std::uint64_t expected : {0u, 1u, 5u}) {
 			operation o; o.type = operation::delete_docid; o.docid = docid; o.expected_version = expected;
 			CHECK(ix.apply(tx({o}), {}).result == verdict::invalid);
-			o.type = operation::replace_docid; o.doc = doc("", "again");
+			o.type = operation::replace_docid; o.doc = kept(doc("", "again"));
 			CHECK(ix.apply(tx({o}), {}).result == verdict::invalid);
 		}
-		operation keyed_replace; keyed_replace.type = operation::replace_docid; keyed_replace.docid = 999; keyed_replace.doc = doc("Qn", "named");
+		operation keyed_replace; keyed_replace.type = operation::replace_docid; keyed_replace.docid = 999; keyed_replace.doc = kept(doc("Qn", "named"));
 		keyed_replace.expected_version = 0;
 		CHECK(ix.apply(tx({keyed_replace}), {}).result == verdict::accepted);  // names its key: stays conditional
 	}
@@ -530,7 +538,7 @@ int main() {
 		operation o;
 		o.type = operation::replace_docid;
 		o.docid = 100;
-		o.doc = doc("Qd", "d");
+		o.doc = kept(doc("Qd", "d"));
 		auto v = ix.apply(tx({o}), {1, 1});
 		CHECK(v.result == verdict::accepted && v.docids[0] == 100 && ix.last_docid() == 100);
 		CHECK(ix.apply(tx({add("Qe", "e")}), {2, 1}).docids[0] == 101);
@@ -616,8 +624,7 @@ int main() {
 		auto ix = prospect::index::create(io, keyed, uuid);
 		operation big = add("Qa", "a");
 		std::mt19937_64 r(9);
-		big.doc.stored.resize(20000);
-		for (auto& c : big.doc.stored) { c = char(r()); }  // incompressible
+		big.doc.stored = random_bytes(r, 20000);  // incompressible
 		CHECK(ix.apply(tx({big}), {}).result == verdict::accepted);
 		fs.set_capacity(fs.used() + 100);
 		bool space = false;
@@ -641,8 +648,7 @@ int main() {
 		std::mt19937_64 r(10);
 		for (const char* key : {"Qa", "Qb"}) {
 			operation big = add(key, key + 1);  // the body term without the key prefix
-			big.doc.stored.resize(20000);
-			for (auto& c : big.doc.stored) { c = char(r()); }  // incompressible
+			big.doc.stored = random_bytes(r, 20000);  // incompressible
 			CHECK(ix.apply(tx({big}), {}).result == verdict::accepted);
 		}
 		fs.set_capacity(fs.used() + 30000);  // room for one run's segment, not two
@@ -668,8 +674,7 @@ int main() {
 		std::mt19937_64 r(10);
 		for (int i = 0; i < 4; ++i) {
 			operation o = add("Q" + std::to_string(i), "body");
-			o.doc.stored.resize(5000);
-			for (auto& c : o.doc.stored) { c = char(r()); }
+			o.doc.stored = random_bytes(r, 5000);
 			CHECK(ix.apply(tx({o}), {}).result == verdict::accepted);
 			if (i != 0) { ix.refresh(); }  // Q0 and Q1 share a segment, so the delete leaves it
 		}
@@ -796,8 +801,7 @@ int main() {
 		std::mt19937_64 r(21);
 		auto doc_of = [&](const std::string& key) {
 			operation op = add(key, "body");
-			op.doc.stored.resize(3000);
-			for (auto& c : op.doc.stored) { c = char(r()); }
+			op.doc.stored = random_bytes(r, 3000);
 			return op;
 		};
 		auto other = prospect::index::create(other_io, o, uuid);
@@ -894,8 +898,7 @@ int main() {
 				operation big;
 				big.type = operation::replace_docid;
 				big.docid = 1ull << 50;
-				big.doc.stored.resize(queued);
-				for (auto& c : big.doc.stored) { c = char(r()); }
+				big.doc.stored = random_bytes(r, queued);
 				ix.apply(tx({big}), {});
 				ix.commit();
 				operation gone;
@@ -936,7 +939,7 @@ int main() {
 				operation op;
 				op.type = operation::replace_docid;
 				op.docid = base + d;
-				op.doc = doc("", "w" + std::to_string(d % 7));
+				op.doc = kept(doc("", "w" + std::to_string(d % 7)));
 				ix.apply(tx({op}), {});
 			}
 			ix.refresh();
@@ -946,19 +949,19 @@ int main() {
 	// small deltas in B and one block in the merge, spanning the jump across A.
 	merge_rooms({}, [&](prospect::index& ix) {
 		auto shared = [] {
-			document d;
+			owned_document d;
 			for (int t = 0; t < 1000; ++t) { d.field().terms.push_back({"t" + std::to_string(t), 0, {}}); }
 			return d;
 		};
-		auto one = [&](document d) {
+		auto one = [&](owned_document d) {
 			operation op;
 			op.type = operation::add;
-			op.doc = std::move(d);
+			op.doc = kept(d);
 			CHECK(ix.apply(tx({op}), {}).result == verdict::accepted);
 		};
 		one(shared());
 		for (int i = 0; i < 1023; ++i) {
-			document d;
+			owned_document d;
 			d.field().terms.push_back({"f", 0, {}});
 			one(std::move(d));
 		}
@@ -978,8 +981,7 @@ int main() {
 		std::mt19937_64 r(35);
 		auto record = [&](const std::string& key, std::size_t bytes) {
 			operation op = add(key, "x");
-			op.doc.stored.resize(bytes);
-			for (auto& c : op.doc.stored) { c = char(r()); }
+			op.doc.stored = random_bytes(r, bytes);
 			return op;
 		};
 		auto ix = prospect::index::create(io, o, uuid);
@@ -1015,8 +1017,7 @@ int main() {
 			std::mt19937_64 r(43);
 			auto big = [&](const std::string& key, std::size_t bytes) {
 				operation op = add(key, "x");
-				op.doc.stored.resize(bytes);
-				for (auto& c : op.doc.stored) { c = char(r()); }
+				op.doc.stored = random_bytes(r, bytes);
 				return op;
 			};
 			auto ix = prospect::index::create(io, o, uuid);
@@ -1044,8 +1045,7 @@ int main() {
 		fs.short_writes(97);
 		std::mt19937_64 r(44);
 		operation op = add("Qa", "x");
-		op.doc.stored.resize(10000);
-		for (auto& c : op.doc.stored) { c = char(r()); }
+		op.doc.stored = random_bytes(r, 10000);
 		CHECK(ix.apply(tx({op}), {}).result == verdict::accepted);
 		std::uint64_t capacity = fs.used() + 3000;
 		int attempts = 0;
@@ -1066,19 +1066,19 @@ int main() {
 	// (review L5, L8), so the disk never refuses.
 	const std::function<void(prospect::index&)> growing = [&](prospect::index& ix) {
 		auto shared = [] {
-			document d;
+			owned_document d;
 			for (int t = 0; t < 1000; ++t) { d.field().terms.push_back({"t" + std::to_string(t), 0, {}}); }
 			return d;
 		};
-		auto one = [&](document d) {
+		auto one = [&](owned_document d) {
 			operation op;
 			op.type = operation::add;
-			op.doc = std::move(d);
+			op.doc = kept(d);
 			CHECK(ix.apply(tx({op}), {}).result == verdict::accepted);
 		};
 		one(shared());
 		for (int i = 0; i < 1023; ++i) {
-			document d;
+			owned_document d;
 			d.field().terms.push_back({"f", 0, {}});
 			one(std::move(d));
 		}
@@ -1095,7 +1095,7 @@ int main() {
 		fs.short_writes(97);
 		auto ix = prospect::index::create(io, keyed, uuid);
 		operation big = add("Qb", "b");
-		big.doc.stored.assign(2500, 'x');
+		big.doc.stored = kept(std::string(2500, 'x'));
 		ix.apply(tx({big, add("Qc", "c")}), {});
 		fs.set_capacity(fs.used() + room);
 		try {
@@ -1124,12 +1124,12 @@ int main() {
 			ix.apply(tx({add("Qa", "a"), add("Qb", "b"), add("Qc", "c")}), {});
 			ix.commit();
 			operation big = add("Qd", "d");
-			big.doc.stored.assign(1500, 'd');
+			big.doc.stored = kept(std::string(1500, 'd'));
 			transaction t = tx({erase("Qa"), replace("Qb", "b2"), big});
 			operation meta;
 			meta.type = operation::set_meta;
 			meta.meta_key = "m";
-			meta.meta_value = std::string(1500, 'm');
+			meta.meta_value = kept(std::string(1500, 'm'));
 			t.ops.push_back(meta);
 			CHECK(ix.apply(t, {}).result == verdict::accepted);
 			bool failed = false;
@@ -1305,8 +1305,8 @@ int main() {
 		for (int k = 0; k < 32; ++k) {
 			operation m;
 			m.type = operation::set_meta;
-			m.meta_key = "schema" + std::to_string(k);
-			m.meta_value = std::string(1024, char('a' + k % 26));
+			m.meta_key = kept("schema" + std::to_string(k));
+			m.meta_value = kept(std::string(1024, char('a' + k % 26)));
 			source.apply(tx({m}), {});
 		}
 		const std::uint64_t cp = source.checkpoint();
@@ -1492,8 +1492,10 @@ int main() {
 	{
 		auto rich = [](int i) {
 			operation o = replace("Q" + std::to_string(i), "body");
-			for (std::uint32_t j = 0; j < 20; ++j) { o.doc.field().terms.push_back({"t" + std::to_string((i + 37 * j) % 1000), 1, {j + 2}}); }
-			*o.doc.length += 20;
+			owned_document d = doc("Q" + std::to_string(i), "body");
+			for (std::uint32_t j = 0; j < 20; ++j) { d.field().terms.push_back({"t" + std::to_string((i + 37 * j) % 1000), 1, {j + 2}}); }
+			*d.length += 20;
+			o.doc = kept(d);
 			return o;
 		};
 		auto seg_files = [](const faultlab::filesystem& fs) {
@@ -1620,8 +1622,7 @@ int main() {
 		std::mt19937_64 r(11);
 		auto big = [&](const std::string& key) {
 			operation op = add(key, "body");
-			op.doc.stored.resize(40000);
-			for (auto& c : op.doc.stored) { c = char(r()); }
+			op.doc.stored = random_bytes(r, 40000);
 			return op;
 		};
 		auto ids = [](const prospect::index& ix) {
@@ -1908,8 +1909,7 @@ int main() {
 		std::mt19937_64 r(14);
 		auto ix = prospect::index::create(io, o, uuid);
 		operation big = add("Qold", "x");
-		big.doc.stored.resize(40000);
-		for (auto& c : big.doc.stored) { c = char(r()); }
+		big.doc.stored = random_bytes(r, 40000);
 		ix.apply(tx({big}), {});
 		ix.commit();
 		ix.apply(tx({erase("Qold")}), {});
@@ -1951,8 +1951,7 @@ int main() {
 		std::mt19937_64 r(15);
 		auto ix = prospect::index::create(io, o, uuid);
 		operation big = add("Qold", "x");
-		big.doc.stored.resize(40000);
-		for (auto& c : big.doc.stored) { c = char(r()); }
+		big.doc.stored = random_bytes(r, 40000);
 		ix.apply(tx({big}), {});
 		ix.commit();
 		const auto gone = strata::index_detail::segment_name(ix.segments().at(0).id);
@@ -2155,19 +2154,23 @@ int main() {
 		CHECK(ix.apply(tx({add("Qa", "a")}), {}).result == verdict::accepted);
 		std::string text;
 		for (int i = 0; i < 70000; ++i) { text += "w "; }
+		owned_document d;
 		operation big;
-		big.doc.key = "Qbig";
-		big.doc.field().text = text;
-		big.doc.field().split_text = true;
+		d.key = "Qbig";
+		d.field().text = text;
+		d.field().split_text = true;
+		big.doc = kept(d);
 		CHECK(ix.apply(tx({big}), {}).result == verdict::accepted);
-		big.doc.key = "Qbig2";
-		big.doc.field().split_text = false;
-		for (std::uint32_t i = 0; i < 70000; ++i) { big.doc.field().tokens.push_back({2 * i, 1, i + 1}); }
-		big.doc.length = 70000;
+		d.key = "Qbig2";
+		d.field().split_text = false;
+		for (std::uint32_t i = 0; i < 70000; ++i) { d.field().tokens.push_back({2 * i, 1, i + 1}); }
+		d.length = 70000;
+		big.doc = kept(d);
 		CHECK(ix.apply(tx({big}), {}).result == verdict::accepted);
-		big.doc.key = "Qbig3";
-		big.doc.field().tokens.resize(1000);
-		big.doc.length = 1000;
+		d.key = "Qbig3";
+		d.field().tokens.resize(1000);
+		d.length = 1000;
+		big.doc = kept(d);
 		CHECK(ix.apply(tx({big}), {}).result == verdict::accepted);
 		for (int i = 0; i < 50; ++i) { CHECK(ix.apply(tx({add("Qd" + std::to_string(i), "d")}), {}).result == verdict::accepted); }
 		ix.commit();
