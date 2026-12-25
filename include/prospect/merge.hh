@@ -39,7 +39,8 @@ inline built inverted_plugin::merge(const merge_context& m, std::span<const read
 	for (auto& [field, p] : by_field) { plan.push_back(p); }
 	std::string current;
 	// The term's postings and, in one buffer for the whole merge, their absolute positions: a
-	// posting's are positions[at, at + count). Both are cleared per term and keep their capacity.
+	// posting's are positions[at, at + count). Both are cleared per term and keep their capacity,
+	// as the inputs' positions readers keep theirs (docs/mechanisms/merge-positions.md).
 	struct posting {
 		ordinal_t ord;
 		std::uint32_t wdf;
@@ -48,6 +49,7 @@ inline built inverted_plugin::merge(const merge_context& m, std::span<const read
 	};
 	std::vector<posting> postings;
 	std::vector<std::uint32_t> positions;
+	std::vector<std::optional<positions_reader>> readers(in.size());  // one per input, reopened per term
 	std::uint64_t charged = 0;  // the per-term postings' high-water mark
 	b.finish(sink, sink.held(), std::move(plan), [&](term_postings& tp) -> std::optional<std::string_view> {
 		for (;;) {
@@ -71,7 +73,7 @@ inline built inverted_plugin::merge(const merge_context& m, std::span<const read
 				const format::term_info info = terms[s].info();
 				more[s] = terms[s].next();
 				postings_iterator it(*in[s], info);
-				positions_reader pr(*in[s], info);
+				positions_reader& pr = readers[s] ? (readers[s]->open(*in[s], info), *readers[s]) : readers[s].emplace(*in[s], info);
 				for (ordinal_t o = it.next(); o != no_more_docs; o = it.next()) {
 					if (!m.inputs[s].live(o)) { continue; }
 					const std::uint64_t at = positions.size();

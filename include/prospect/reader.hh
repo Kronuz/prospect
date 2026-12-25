@@ -1564,7 +1564,20 @@ inline std::vector<format::impact> inverted_plugin::reader::tail_impacts(const f
 
 class positions_reader : public recycled<positions_reader> {
 public:
-	positions_reader(const inverted_plugin::reader& seg, const format::term_info& info) {
+	positions_reader(const inverted_plugin::reader& seg, const format::term_info& info) { open(seg, info); }
+
+	// Reads another term (of any segment) from here, keeping the buffers' capacity: a merge opens
+	// one reader per input for all its terms.
+	void open(const inverted_plugin::reader& seg, const format::term_info& info) {
+		seg_ = nullptr;
+		end_ = count_blocks_ = blocks_ = tail_ = tail_p_ = nullptr;
+		count_blocks_bytes_ = full_blocks_ = blocks_bytes_ = 0;
+		max_count_ = 0;
+		none_ = false;
+		count_tail_.clear();
+		tail_values_.clear();
+		decoded_counts_ = decoded_block_ = std::numeric_limits<std::uint64_t>::max();
+		decoded_offset_ = 0;
 		if (info.flags & format::no_positions) {
 			none_ = true;  // a term indexed without positions: every count is 0
 			return;
