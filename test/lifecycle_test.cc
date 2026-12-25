@@ -14,6 +14,7 @@
 // PROSPECT_CRASH_POINTS sets how many crash points to cover (default 10,000), and
 // PROSPECT_BG_CRASH_POINTS how many with background merges (default 2,000; the gate's
 // count is 10,000, run as docs/gates/phase-3-lifecycle.md records).
+#include "owned_document.hh"
 #include "text_field.hh"
 #include "prospect/index.hh"
 #include "stepping_executor.hh"
@@ -55,9 +56,9 @@ static void run_merge(prospect::index& ix, const step& s) {
 	}
 }
 
-static document make_doc(std::mt19937_64& r, const std::string& key) {
+static owned_document make_doc(std::mt19937_64& r, std::string_view key) {
 	static const char* words[] = {"the", "of", "lord", "rings", "garden", "eden", "time", "kids"};
-	document d;
+	owned_document d;
 	d.key = key;
 	std::set<std::string> used;
 	const std::size_t n = 1 + r() % 4;
@@ -65,7 +66,7 @@ static document make_doc(std::mt19937_64& r, const std::string& key) {
 	for (std::size_t i = 0; i < n; ++i) {
 		std::string w = words[r() % 8];
 		if (!used.insert(w).second) { continue; }
-		term_entry t{w, 1 + std::uint32_t(r() % 3), {}};
+		owned_term t{w, 1 + std::uint32_t(r() % 3), {}};
 		for (std::uint32_t k = 0; k < t.wdf; ++k) { t.positions.push_back(pos += 1 + std::uint32_t(r() % 3)); }
 		d.field().length += t.wdf;
 		d.field().terms.push_back(std::move(t));
@@ -96,16 +97,17 @@ static std::vector<step> workload(std::uint64_t seed, std::size_t steps) {
 			const std::size_t ops = 1 + r() % 3;
 			for (std::size_t k = 0; k < ops; ++k) {
 				operation o;
+				const auto copy = [&](const std::string& v) { return s.t.storage.copy(v); };
 				switch (r() % 9) {
-				case 0: o.type = operation::add; o.doc = make_doc(r, r() % 3 ? key() : std::string()); break;
+				case 0: o.type = operation::add; o.doc = make_doc(r, r() % 3 ? key() : std::string()).view(s.t.storage); break;
 				case 1:
-				case 2: o.type = operation::replace_key; o.key = key(); o.doc = make_doc(r, o.key); break;
-				case 3: o.type = operation::delete_key; o.key = key(); break;
-				case 4: o.type = operation::replace_docid; o.docid = 1 + r() % 40; o.doc = make_doc(r, r() % 2 ? key() : std::string()); break;
+				case 2: o.type = operation::replace_key; o.key = copy(key()); o.doc = make_doc(r, o.key).view(s.t.storage); break;
+				case 3: o.type = operation::delete_key; o.key = copy(key()); break;
+				case 4: o.type = operation::replace_docid; o.docid = 1 + r() % 40; o.doc = make_doc(r, r() % 2 ? key() : std::string()).view(s.t.storage); break;
 				case 5: o.type = operation::delete_docid; o.docid = 1 + r() % 40; break;
-				case 6: o.type = operation::set_meta; o.meta_key = "m" + std::to_string(r() % 4); o.meta_value = std::to_string(r()); break;
-				case 7: o.type = operation::delete_meta; o.meta_key = "m" + std::to_string(r() % 4); break;
-				default: o.type = operation::replace_key; o.key = key(); o.doc = make_doc(r, o.key); o.expected_version = r() % 3; break;
+				case 6: o.type = operation::set_meta; o.meta_key = copy("m" + std::to_string(r() % 4)); o.meta_value = copy(std::to_string(r())); break;
+				case 7: o.type = operation::delete_meta; o.meta_key = copy("m" + std::to_string(r() % 4)); break;
+				default: o.type = operation::replace_key; o.key = copy(key()); o.doc = make_doc(r, o.key).view(s.t.storage); o.expected_version = r() % 3; break;
 				}
 				s.t.ops.push_back(std::move(o));
 			}
@@ -193,8 +195,8 @@ int main() {
 	// replays the whole log skips what it applied and ends where an uninterrupted run does.
 	for (std::uint64_t seed = 0; seed < 20; ++seed) {
 		std::vector<transaction> log;
-		for (const auto& s : workload(seed + 300, 200)) {
-			if (s.type == step::apply) { log.push_back(s.t); }
+		for (auto& s : workload(seed + 300, 200)) {
+			if (s.type == step::apply) { log.push_back(std::move(s.t)); }
 		}
 		auto record = [](const verdict& v) {
 			std::vector<std::uint64_t> r{std::uint64_t(v.result), v.op, v.current_version};
@@ -248,9 +250,9 @@ int main() {
 		auto put = [&](operation::kind type, const std::string& key, std::uint64_t docid = 0) {
 			operation o;
 			o.type = type;
-			o.key = key;
+			o.key = kept(key);
 			o.docid = docid;
-			if (type == operation::add || type == operation::replace_key || type == operation::replace_docid) { o.doc = make_doc(r, key); }
+			if (type == operation::add || type == operation::replace_key || type == operation::replace_docid) { o.doc = kept(make_doc(r, key)); }
 			log.push_back(tx_of(std::move(o)));
 		};
 		for (int k = 0; k < 6; ++k) { put(operation::add, "Q" + std::to_string(k)); }
@@ -554,8 +556,8 @@ int main() {
 		auto add_op = [&](const std::string& key) {
 			operation o;
 			o.type = operation::replace_key;
-			o.key = key;
-			o.doc = make_doc(cr, key);
+			o.key = kept(key);
+			o.doc = kept(make_doc(cr, key));
 			return o;
 		};
 		auto throws = [](const auto& f) {
@@ -877,7 +879,7 @@ int main() {
 		for (int i = 0; i < 200; ++i) {
 			operation o;
 			o.type = operation::add;
-			o.doc = make_doc(r, "");
+			o.doc = kept(make_doc(r, ""));
 			(void)ix.apply(tx_of(std::move(o)), {});
 			if (i % 40 == 39) { ix.refresh(); }
 		}

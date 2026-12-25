@@ -9,6 +9,7 @@
 //   3. error throws exactly past the limit, first keeps the first terms, most_frequent the highest
 //      snapshot dfs with ties by term order; pauses, cancellation and charges.
 //   4. A term info whose df exceeds the segment's documents is corrupt.
+#include "owned_document.hh"
 #include "text_field.hh"
 #include "automata_reference.hh"
 #include "prospect/expand.hh"
@@ -400,9 +401,10 @@ int main() {
 		for (int i = 0; i < 700; ++i) { text_pool.push_back(random_term(r, 5)); }
 		for (int i = 0; i < 30; ++i) { tag_pool.push_back(random_term(r, 3)); }
 		for (int i = 0; i < 900; ++i) { keys.push_back("k" + random_term(r, 4)); }
-		auto apply = [&](operation op) {
+		auto apply = [&](operation op, const owned_document* d = nullptr) {
 			transaction t;
 			t.fields = fields();
+			if (d) { op.doc = d->view(t.storage); }
 			t.ops.push_back(std::move(op));
 			CHECK(ix.apply(t, {}).result == strata::verdict::accepted);
 		};
@@ -413,14 +415,15 @@ int main() {
 			operation op;
 			op.type = operation::replace_key;
 			op.key = key;
-			op.doc.key = key;
+			owned_document od;
+			od.key = key;
 			for (std::size_t i = 0, n = 1 + r() % 6; i < n; ++i) { m.text.insert(text_pool[r() % text_pool.size()]); }
 			if (r() % 2) { m.tag.insert(tag_pool[r() % tag_pool.size()]); }
 			std::uint32_t pos = 0;
-			for (const auto& t : m.text) { op.doc.field(strata::field_ref::declared(0)).terms.push_back({t, 1, {++pos}}); }
-			for (const auto& t : m.tag) { op.doc.field(strata::field_ref::declared(1)).terms.push_back({t, 1, {}}); }
-			op.doc.length = pos;
-			apply(std::move(op));
+			for (const auto& t : m.text) { od.field(strata::field_ref::declared(0)).terms.push_back({t, 1, {++pos}}); }
+			for (const auto& t : m.tag) { od.field(strata::field_ref::declared(1)).terms.push_back({t, 1, {}}); }
+			od.length = pos;
+			apply(std::move(op), &od);
 			live[key] = std::move(m);
 			if (r() % 400 == 0) { ix.refresh(); }
 			// Deletes, some of documents holding terms nobody else holds: dead dictionary entries.
@@ -438,10 +441,11 @@ int main() {
 				operation op2;
 				op2.type = operation::replace_key;
 				op2.key = key2;
-				op2.doc.key = key2;
-				op2.doc.field(strata::field_ref::declared(0)).terms.push_back({"dead" + random_term(r, 3), 1, {1}});
-				op2.doc.length = 1;
-				apply(std::move(op2));
+				owned_document od2;
+				od2.key = key2;
+				od2.field(strata::field_ref::declared(0)).terms.push_back({"dead" + random_term(r, 3), 1, {1}});
+				od2.length = 1;
+				apply(std::move(op2), &od2);
 				operation del;
 				del.type = operation::delete_key;
 				del.key = key2;

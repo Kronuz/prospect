@@ -1,6 +1,7 @@
 // Merges: the merge of an index's segments, after deletes and replacements, is the same
 // bytes as one flush of its live documents in docid order; and the result answers as the
 // sources did.
+#include "owned_document.hh"
 #include "text_field.hh"
 #include "prospect/index.hh"
 #include "prospect/merge.hh"
@@ -43,14 +44,15 @@ int main() {
 			std::uint64_t version;
 		};
 		std::map<std::uint64_t, live> model;
+		strata::view_storage docs;  // the documents' bytes, which the model keeps
 		static const char* words[] = {"a", "b", "c", "d", "rare", "Bool"};
 		auto make = [&](const std::string& key) {
-			document d;
+			owned_document d;
 			d.key = key;
 			std::uint32_t pos = 0;
 			for (const char* w : words) {
 				if (r() % 3) { continue; }
-				term_entry t{w, std::string_view(w) == "Bool" ? 0u : 1 + std::uint32_t(r() % 3), {}};
+				owned_term t{w, std::string_view(w) == "Bool" ? 0u : 1 + std::uint32_t(r() % 3), {}};
 				const std::uint32_t n = std::string_view(w) == "Bool" ? 1 : t.wdf;
 				for (std::uint32_t k = 0; k < n; ++k) { t.positions.push_back(pos += 1 + std::uint32_t(r() % 2)); }
 				if (r() % 7 == 0) { t.positions.clear(); }  // indexed without positions here
@@ -58,7 +60,7 @@ int main() {
 				d.field().terms.push_back(std::move(t));
 			}
 			if (r() % 5 == 0) { d.stored = std::string(r() % 5000, char('a' + r() % 26)); }
-			return d;
+			return d.view(docs);
 		};
 		for (int i = 0; i < 3000; ++i) {
 			transaction t;
@@ -68,7 +70,7 @@ int main() {
 			const std::string key = "Q" + std::to_string(r() % 400);
 			if (kind < 6) {
 				o.type = operation::replace_key;
-				o.key = key;
+				o.key = docs.copy(key);
 				o.doc = make(key);
 			} else if (kind < 7) {
 				o.type = operation::delete_key;
@@ -251,10 +253,12 @@ int main() {
 			t.fields = text_fields();
 			operation o;
 			o.type = operation::replace_key;
-			o.key = "Q" + std::to_string(r() % 500);
-			o.doc.key = o.key;
-			o.doc.field().terms = {{"w" + std::to_string(r() % 30), 1, {1}}};
-			o.doc.length = 1;
+			owned_document d;
+			d.key = "Q" + std::to_string(r() % 500);
+			d.field().terms = {{"w" + std::to_string(r() % 30), 1, {1}}};
+			d.length = 1;
+			o.doc = d.view(t.storage);
+			o.key = o.doc.key;
 			t.ops.push_back(o);
 			a.apply(t, {});
 			b.apply(t, {});
@@ -292,9 +296,11 @@ int main() {
 			op.type = type;
 			op.key = key;
 			if (type == operation::replace_key) {
-				op.doc.key = key;
-				op.doc.field().terms = {{"w", 1, {1}}};
-				op.doc.length = 1;
+				owned_document d;
+				d.key = key;
+				d.field().terms = {{"w", 1, {1}}};
+				d.length = 1;
+				op.doc = d.view(t.storage);
 			}
 			t.ops.push_back(op);
 			ix.apply(t, {});

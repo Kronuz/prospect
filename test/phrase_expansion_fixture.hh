@@ -7,6 +7,7 @@
 // weights take (deleted documents counted, as everywhere).
 #pragma once
 
+#include "owned_document.hh"
 #include "automata_reference.hh"
 #include "prospect/index.hh"
 #include "prospect/phrase_expand.hh"
@@ -132,9 +133,10 @@ private:
 		return n;
 	}
 
-	std::uint64_t apply(operation op) {
+	std::uint64_t apply(operation op, const owned_document* d = nullptr) {
 		transaction t;
 		t.fields = fields();
+		if (d) { op.doc = d->view(t.storage); }
 		t.ops.push_back(std::move(op));
 		const auto v = ix_->apply(t, {});
 		if (v.result != strata::verdict::accepted) { throw std::runtime_error("phrase_fixture: a transaction was refused"); }
@@ -144,17 +146,18 @@ private:
 		operation op;
 		op.type = operation::replace_key;
 		op.key = key;
-		op.doc.key = key;
+		owned_document d;
+		d.key = key;
 		std::uint32_t length = 0;
 		for (int f = 0; f < 2; ++f) {
 			const auto& tokens = f == 0 ? m.text : m.title;
 			std::map<std::string, std::vector<std::uint32_t>> at;
 			for (std::size_t i = 0; i < tokens.size(); ++i) { at[tokens[i]].push_back(std::uint32_t(i + 1)); }
-			for (const auto& [t, pos] : at) { op.doc.field(strata::field_ref::declared(std::uint32_t(f))).terms.push_back({t, std::uint32_t(pos.size()), pos}); }
+			for (const auto& [t, pos] : at) { d.field(strata::field_ref::declared(std::uint32_t(f))).terms.push_back({t, std::uint32_t(pos.size()), pos}); }
 			length += std::uint32_t(tokens.size());
 		}
-		op.doc.length = length;
-		return apply(std::move(op));
+		d.length = length;
+		return apply(std::move(op), &d);
 	}
 
 	faultlab::filesystem fs_;

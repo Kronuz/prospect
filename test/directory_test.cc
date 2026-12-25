@@ -8,6 +8,7 @@
 //
 //   directory_test STATE_DIR [tmpfs]
 //   directory_test opener DIR open|create PARENT_DIR_FD   (the spawned second process)
+#include "owned_document.hh"
 #include "completion/posix.h"
 #include "text_field.hh"
 #include "prospect/index.hh"
@@ -59,14 +60,16 @@ static index::options keyed() {
 }
 
 static transaction one_doc(const std::string& key) {
+	transaction t;
+	owned_document d;
+	d.key = key;
+	d.field().terms.push_back({"alpha", 1, {1}});
+	d.length = 1;
+	d.stored = "s";
 	operation o;
 	o.type = operation::replace_key;
-	o.key = key;
-	o.doc.key = key;
-	o.doc.field().terms.push_back({"alpha", 1, {1}});
-	o.doc.length = 1;
-	o.doc.stored = "s";
-	transaction t;
+	o.doc = d.view(t.storage);
+	o.key = o.doc.key;
 	t.fields = text_fields();
 	t.ops.push_back(o);
 	return t;

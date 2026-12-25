@@ -8,6 +8,7 @@
 //     the read throws.
 //   - A segment damaged for good is recovered from a retained predecessor that does not
 //     name it (recover --to).
+#include "owned_document.hh"
 #include "text_field.hh"
 #include "prospect/index.hh"
 #include "faultlab/faultfs.h"
@@ -32,17 +33,19 @@ static const std::array<char, 16> uuid = {'s', 't', 'r', 'a', 't', 'a', '-', 'm'
 static operation add(const std::string& key, const std::string& body) {
 	operation o;
 	o.type = operation::add;
-	o.doc.key = key;
+	owned_document d;
+	d.key = key;
 	std::uint32_t pos = 0;
-	for (std::size_t i = 0; i < body.size(); i += 3) { o.doc.field().terms.push_back({body.substr(i, 3), 1, {++pos}}); }
-	o.doc.length = pos;
-	o.doc.stored = body;
+	for (std::size_t i = 0; i < body.size(); i += 3) { d.field().terms.push_back({body.substr(i, 3), 1, {++pos}}); }
+	d.length = pos;
+	d.stored = body;
+	o.doc = kept(d);
 	return o;
 }
 static operation erase(const std::string& key) {
 	operation o;
 	o.type = operation::delete_key;
-	o.key = key;
+	o.key = kept(key);
 	return o;
 }
 static transaction tx(std::vector<operation> ops) {
@@ -85,7 +88,7 @@ int main() {
 		operation m;
 		m.type = operation::set_meta;
 		m.meta_key = "schema";
-		m.meta_value = std::string(300, 's');
+		m.meta_value = kept(std::string(300, 's'));
 		ix.apply(tx({m}), {});
 		ix.commit();
 	}

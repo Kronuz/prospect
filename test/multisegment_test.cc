@@ -3,6 +3,7 @@
 //     holding the same documents: the same docids, scores, ties, and counts.
 //   - With deletes, pruned search across segments equals an exhaustive scan of every
 //     segment's live matches, ties by docid, and counts equal.
+#include "owned_document.hh"
 #include "text_field.hh"
 #include "prospect/index.hh"
 #include "prospect/searcher.hh"
@@ -36,13 +37,13 @@ using namespace prospect;
 static const std::array<char, 16> uuid = {'m', 'u', 'l', 't', 'i', 's', 'e', 'g', 'm', 'e', 'n', 't', 't', 'e', 's', 't'};
 static const char* vocab[] = {"a", "b", "c", "d", "e", "f", "rare"};
 
-static document random_doc(std::mt19937_64& r) {
-	document d;
+static owned_document random_doc(std::mt19937_64& r) {
+	owned_document d;
 	std::uint32_t pos = 0;
 	for (const char* w : vocab) {
 		const bool rare = std::string_view(w) == "rare";
 		if (r() % 100 >= (rare ? 3u : 35u)) { continue; }
-		term_entry t{w, 1 + std::uint32_t(r() % 3), {}};
+		owned_term t{w, 1 + std::uint32_t(r() % 3), {}};
 		for (std::uint32_t k = 0; k < t.wdf; ++k) { t.positions.push_back(pos += 1 + std::uint32_t(r() % 2)); }
 		d.field().length += t.wdf;
 		d.field().terms.push_back(std::move(t));
@@ -175,8 +176,9 @@ int main() {
 		const bool deletes = round % 2 == 1;
 		segment_writer one;
 		std::vector<document> all;
+		strata::view_storage held;  // the bytes `all` views
 		for (std::size_t d = 0; d < docs; ++d) {
-			all.push_back(random_doc(r));
+			all.push_back(random_doc(r).view(held));
 			transaction t;
 			t.fields = text_fields();
 			operation o;
@@ -198,7 +200,7 @@ int main() {
 					o.type = operation::delete_docid;
 				} else {
 					o.type = operation::replace_docid;
-					o.doc = random_doc(r);
+					o.doc = random_doc(r).view(t.storage);
 				}
 				t.ops.push_back(o);
 				ix.apply(t, {});

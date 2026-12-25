@@ -2,6 +2,7 @@
 // computed directly from the sources' live postings, with permuted sources and deletes; its
 // bytes do not depend on how many passes the memory allows; the order is one merge_segments
 // accepts, and deterministic; the fallback and cancellation hold.
+#include "owned_document.hh"
 #include "text_field.hh"
 #include "prospect/index.hh"
 #include "prospect/reorder.hh"
@@ -95,7 +96,7 @@ int main() {
 			const std::uint64_t kind = r() % 10;
 			const std::string key = "Q" + std::to_string(r() % 900);
 			const int topic = int(r() % 2);
-			document d;
+			owned_document d;
 			for (int k = 0, n = 3 + int(r() % 6); k < n; ++k) {
 				const std::string w = std::string(1, char('a' + topic * 10 + r() % 10)) + (r() % 4 ? "" : "x");
 				d.field().terms.push_back({w, 1, {std::uint32_t(k + 1)}});
@@ -113,13 +114,13 @@ int main() {
 				o.type = operation::replace_key;
 				o.key = key;
 				d.key = key;
-				o.doc = d;
+				o.doc = d.view(t.storage);
 			} else if (kind < 7) {
 				o.type = operation::delete_key;
 				o.key = key;
 			} else {
 				o.type = operation::add;
-				o.doc = d;
+				o.doc = d.view(t.storage);
 			}
 			t.ops.push_back(o);
 			(void)ix.apply(t, {});

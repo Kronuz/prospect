@@ -94,17 +94,24 @@ private:
 	std::array<char, 1 << 20> buffer_{}; std::size_t at_ = 0, end_ = 0;
 };
 
-// Fills d in place (its strings and vectors keep their capacity): the key, the text,
-// which the index splits into its words at positions 1, 2, ... (split_text), and the id
-// as the stored record.
-void fill_document(prospect::document& d, std::string_view key, std::string_view id, std::string_view text) {
-	d.key.assign(key);
-	d.field().terms.clear();
-	d.field().text.assign(text);
-	d.field().tokens.clear();
-	d.field().split_text = true;
+// Fills d with views into `s`, which the batch's transaction owns: the key, the text, which
+// the index splits into its words at positions 1, 2, ... (split_text), and the id as the
+// stored record.
+void fill_document(prospect::document& d, strata::view_storage& s, std::string_view key, std::string_view id, std::string_view text) {
+	const auto part = s.take<prospect::inverted_plugin::field_part>(1);
+	part[0].text = s.copy(text);
+	part[0].split_text = true;
+	d.fields = part;
+	d.key = key;
 	d.length.reset();  // the words' count
-	d.stored.assign(id);
+	d.stored = s.copy(id);
+}
+// The operation's key, "Q" + id, in `s`.
+std::string_view key_of(strata::view_storage& s, std::string_view id) {
+	char* at = static_cast<char*>(s.take(id.size() + 1));
+	at[0] = 'Q';
+	std::memcpy(at + 1, id.data(), id.size());
+	return {at, id.size() + 1};
 }
 
 // The tools proceed through a symlinked root and onto a shared directory, as a host that warns
@@ -146,7 +153,8 @@ int index(const std::string& dir) {
 	const std::array<char, 16> uuid{'s', 't', 'r', 'a', 't', 'a', '-', 'b', 'e', 'n', 'c', 'h'};
 	auto ix = prospect::index::create(io, o, uuid);
 	warn_trust(ix);
-	// The batch's operations are reused, so their strings and vectors keep their capacity.
+	// The batch's operations and their bytes in the transaction's storage are reused, so both
+	// keep their capacity.
 	prospect::transaction t;
 	t.fields = engine::declarations();
 	std::size_t batched = 0;
@@ -158,6 +166,7 @@ int index(const std::string& dir) {
 			std::exit(1);
 		}
 		batched = 0;
+		t.storage.clear();
 	};
 	std::string line;
 	std::uint64_t n = 0;
@@ -169,10 +178,9 @@ int index(const std::string& dir) {
 		prospect::operation& op = t.ops[batched++];
 		op.type = prospect::operation::replace_key;
 		const auto id = id_field(line);
-		op.key.assign("Q");
-		op.key.append(id);
-		if (keep_keys) { keys.push_back(op.key); }
-		fill_document(op.doc, op.key, id, text_field(line));
+		op.key = key_of(t.storage, id);
+		if (keep_keys) { keys.emplace_back(op.key); }
+		fill_document(op.doc, t.storage, op.key, id, text_field(line));
 		if (batched == 1000) { apply(); }
 		if (++n % 100000 == 0) { std::cerr << n << '\n'; }
 	}
@@ -672,6 +680,7 @@ int churn(const std::string& dir) {
 		if (t.ops.empty()) { return; }
 		if (ix.apply(t, {}).result != strata::verdict::accepted) { std::cerr << "rejected\n"; std::exit(1); }
 		t.ops.clear();
+		t.storage.clear();
 	};
 	std::string line;
 	for (LineReader in; in.next(line);) {
@@ -682,8 +691,8 @@ int churn(const std::string& dir) {
 		case 'P': {
 			prospect::operation op;
 			op.type = prospect::operation::replace_key;
-			op.key = "Q" + std::string(l.substr(a + 1, b - a - 1));
-			fill_document(op.doc, op.key, l.substr(a + 1, b - a - 1), l.substr(b + 1));
+			op.key = key_of(t.storage, l.substr(a + 1, b - a - 1));
+			fill_document(op.doc, t.storage, op.key, l.substr(a + 1, b - a - 1), l.substr(b + 1));
 			t.ops.push_back(std::move(op));
 			if (t.ops.size() == 1000) { apply(); }
 			break;
@@ -691,7 +700,7 @@ int churn(const std::string& dir) {
 		case 'D': {
 			prospect::operation op;
 			op.type = prospect::operation::delete_key;
-			op.key = "Q" + std::string(l.substr(a + 1));
+			op.key = key_of(t.storage, l.substr(a + 1));
 			t.ops.push_back(std::move(op));
 			if (t.ops.size() == 1000) { apply(); }
 			break;
@@ -788,15 +797,29 @@ int fields_index(const std::string& dir, const std::string& file, std::string_vi
 		if (t.ops.empty()) { return; }
 		if (ix.apply(t, {}).result != strata::verdict::accepted) { std::cerr << "rejected\n"; std::exit(1); }
 		t.ops.clear();
+		t.storage.clear();
 	};
+	std::vector<std::uint32_t> fields;  // a document's fields in first use
 	for (const auto& d : docs) {
 		prospect::operation op;
 		op.type = prospect::operation::add;
+		fields.clear();
 		for (const auto& p : d) {
-			auto& part = op.doc.field(strata::field_ref::declared(p.field));
-			part.terms.push_back({p.term, p.wdf, {}});
-			part.length += p.wdf;
+			if (std::find(fields.begin(), fields.end(), p.field) == fields.end()) { fields.push_back(p.field); }
 		}
+		const auto parts = t.storage.take<prospect::inverted_plugin::field_part>(fields.size());
+		for (std::size_t i = 0; i < fields.size(); ++i) {
+			parts[i].field = strata::field_ref::declared(fields[i]);
+			const auto terms = t.storage.take<prospect::term_entry>(std::size_t(std::count_if(d.begin(), d.end(), [&](const posting& p) { return p.field == fields[i]; })));
+			std::size_t at = 0;
+			for (const auto& p : d) {
+				if (p.field != fields[i]) { continue; }
+				terms[at++] = {p.term, p.wdf, {}};
+				parts[i].length += p.wdf;
+			}
+			parts[i].terms = terms;
+		}
+		op.doc.fields = parts;
 		t.ops.push_back(std::move(op));
 		if (t.ops.size() == 1000) { apply(); }
 	}

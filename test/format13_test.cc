@@ -1,6 +1,7 @@
 // Format 13's open rules (docs/design/format-13.md T1, step 7c-1): the frozen prefix (F2),
 // F3's kinds and F5's canonical layout, F4's structure bits and presence, F6's reserved
 // words, the sink's file order, and the format-12 refusal fixtures.
+#include "owned_document.hh"
 #include "text_field.hh"
 #include "prospect/check.hh"
 #include "prospect/index.hh"
@@ -215,16 +216,22 @@ std::vector<std::uint64_t> matches(const prospect::index& ix, std::string_view f
 	return out;
 }
 
-prospect::operation upsert(const std::string& key, const std::string& word) {
+owned_document upsert_doc(const std::string& key, const std::string& word) {
+	owned_document d;
+	d.key = key;
+	d.field().terms.push_back({word, 1, {1}});
+	d.length = 1;
+	d.stored = key;
+	return d;
+}
+prospect::operation upsert(const owned_document& d) {
 	prospect::operation op;
 	op.type = prospect::operation::replace_key;
-	op.key = key;
-	op.doc.key = key;
-	op.doc.field().terms.push_back({word, 1, {1}});
-	op.doc.length = 1;
-	op.doc.stored = key;
+	op.doc = kept(d);
+	op.key = op.doc.key;
 	return op;
 }
+prospect::operation upsert(const std::string& key, const std::string& word) { return upsert(upsert_doc(key, word)); }
 
 strata::verdict::outcome apply(prospect::index& ix, const prospect::operation& op) {
 	prospect::transaction t;
@@ -764,9 +771,11 @@ int main() {
 		prospect::operation op;
 		op.type = prospect::operation::replace_key;
 		op.key = "Q1";
-		op.doc.field().terms.push_back({"alpha", 1, {1}});
-		op.doc.key = "Q1";
-		op.doc.length = 1;
+		owned_document d;
+		d.field().terms.push_back({"alpha", 1, {1}});
+		d.key = "Q1";
+		d.length = 1;
+		op.doc = d.view(t.storage);
 		t.ops.push_back(op);
 		ix.apply(t, {});
 		ix.commit();
@@ -950,8 +959,10 @@ int main() {
 			auto ix = prospect::index::create(io, prospect::index::options{}, {});
 			prospect::operation add;
 			add.type = prospect::operation::add;
-			add.doc.field().terms.push_back({"w", 1, {1}});
-			add.doc.length = 1;
+			owned_document d;
+			d.field().terms.push_back({"w", 1, {1}});
+			d.length = 1;
+			add.doc = kept(d);
 			prospect::transaction t;
 			t.fields = text_fields();
 			t.ops.push_back(add);
@@ -990,9 +1001,9 @@ int main() {
 		auto ix = prospect::index::create(io, o, {});
 		// Stage 1: a term of the key field and a key unlike the operation's are invalid (F8).
 		{
-			auto op = upsert("Qa", "w");
-			op.doc.field(strata::field_ref::declared(1)).terms.push_back({"Qb", 0, {}});  // a term of the key field
-			CHECK(apply(ix, op) == strata::verdict::invalid);
+			owned_document d = upsert_doc("Qa", "w");
+			d.field(strata::field_ref::declared(1)).terms.push_back({"Qb", 0, {}});  // a term of the key field
+			CHECK(apply(ix, upsert(d)) == strata::verdict::invalid);
 			auto other = upsert("Qa", "w");
 			other.doc.key = "Qz";
 			CHECK(apply(ix, other) == strata::verdict::invalid);
@@ -1179,10 +1190,10 @@ int main() {
 		}
 		// A length-0 document keeps its length record through a flush (F21; CR6, M5).
 		{
-			auto empty = upsert("Qempty", "w");
-			empty.doc.field().terms.clear();
-			empty.doc.length = 0;
-			CHECK(apply(ix, empty) == strata::verdict::accepted);
+			owned_document d = upsert_doc("Qempty", "w");
+			d.field().terms.clear();
+			d.length = 0;
+			CHECK(apply(ix, upsert(d)) == strata::verdict::accepted);
 			const std::uint64_t buffered = ix.digest();
 			ix.commit();
 			CHECK(ix.digest() == buffered);
@@ -1198,9 +1209,11 @@ int main() {
 		auto ix = prospect::index::create(io, o, {});
 		prospect::operation op;
 		op.type = prospect::operation::add;
-		op.doc.field().terms.push_back({"Qa", 1, {1}});
-		op.doc.field().terms.push_back({"w", 1, {2}});
-		op.doc.length = 2;
+		owned_document d;
+		d.field().terms.push_back({"Qa", 1, {1}});
+		d.field().terms.push_back({"w", 1, {2}});
+		d.length = 2;
+		op.doc = kept(d);
 		prospect::operation keyed = op;
 		keyed.doc.key = "Qa";
 		CHECK(apply(ix, keyed) == strata::verdict::invalid);
@@ -1255,7 +1268,7 @@ int main() {
 		// Erase one former prefix and replace another: the old term goes with the old document.
 		prospect::operation del;
 		del.type = prospect::operation::delete_key;
-		del.key = key_of('Q');
+		del.key = kept(key_of('Q'));
 		CHECK(apply(ix, del) == strata::verdict::accepted);
 		ix.commit();
 		check_all('Q');
@@ -1287,10 +1300,12 @@ int main() {
 
 	// The buffer and the disk estimate count a document's key as they count a term (CR12).
 	{
-		prospect::document d;
-		d.field().terms.push_back({"w", 1, {}});
+		owned_document o;
+		o.field().terms.push_back({"w", 1, {}});
+		prospect::document d = kept(o);
 		const std::uint64_t bytes = d.part_bytes(), disk = d.disk_estimate();
-		d.key = "Q" + std::string(999, 'k');
+		const std::string key = "Q" + std::string(999, 'k');
+		d.key = key;
 		CHECK(d.part_bytes() == bytes + 1000 && d.disk_estimate() >= disk + 1000);
 	}
 

@@ -2,6 +2,7 @@
 // same bytes in two fields are two terms, the empty term is a term, a field with at least 256 terms
 // has a dictionary of its own and the rest share the pool, a document's length is the host's, and
 // the segment a flush writes, a merge writes, and the buffer digest all agree.
+#include "owned_document.hh"
 #include "prospect/index.hh"
 #include "prospect/searcher.hh"
 #include "faultlab/faultfs.h"
@@ -25,7 +26,6 @@ namespace faultlab = kronuz::faultlab;
 
 static const std::array<char, 16> uuid{'f', 'i', 'e', 'l', 'd', 's'};
 
-using field_part = inverted_plugin::field_part;
 
 static std::vector<strata::field_declaration> declarations() {
 	return {{"title", strata::field_role::indexed, strata::field_postings::positions, false},
@@ -37,20 +37,22 @@ static std::vector<strata::field_declaration> declarations() {
 static constexpr auto TITLE = strata::field_ref::declared(0), BODY = strata::field_ref::declared(1), BIG = strata::field_ref::declared(2),
 					  KEY = strata::field_ref::declared(3);
 
-static term_entry term(std::string t, std::uint32_t wdf = 1, std::vector<std::uint32_t> positions = {}) { return {std::move(t), wdf, std::move(positions)}; }
+static owned_term term(std::string t, std::uint32_t wdf = 1, std::vector<std::uint32_t> positions = {}) { return {std::move(t), wdf, std::move(positions)}; }
 
-static operation add(const std::string& key, std::vector<field_part> parts, std::optional<std::uint32_t> length = std::nullopt) {
+static operation add(const std::string& key, std::vector<owned_field> parts, std::optional<std::uint32_t> length = std::nullopt) {
+	owned_document d;
+	d.key = key;
+	d.fields = std::move(parts);
+	d.length = length;
+	d.stored = key;
 	operation o;
 	o.type = operation::replace_key;
-	o.key = key;
-	o.doc.key = key;
-	o.doc.fields = std::move(parts);
-	o.doc.length = length;
-	o.doc.stored = key;
+	o.doc = kept(d);
+	o.key = o.doc.key;
 	return o;
 }
-static field_part part(strata::field_ref f, std::vector<term_entry> terms, std::uint32_t length = 0) {
-	field_part p;
+static owned_field part(strata::field_ref f, std::vector<owned_term> terms, std::uint32_t length = 0) {
+	owned_field p;
 	p.field = f;
 	p.terms = std::move(terms);
 	p.length = length;
@@ -157,7 +159,7 @@ static void dictionary_tests() {
 	std::mt19937_64 rng(5);
 	std::map<std::string, std::vector<std::string>> docs_terms;
 	for (int d = 0; d < 300; ++d) {
-		std::vector<term_entry> big;
+		std::vector<owned_term> big;
 		big.push_back(term("b" + std::to_string(d)));
 		big.push_back(term("shared"));
 		ops.push_back(add("Q" + std::to_string(d), {part(BIG, std::move(big), 2), part(TITLE, {term("t" + std::to_string(d % 7))}, 1)}));
@@ -176,7 +178,7 @@ static void dictionary_tests() {
 	for (int d = 5; d < 300; ++d) {
 		operation x;
 		x.type = operation::delete_key;
-		x.key = "Q" + std::to_string(d);
+		x.key = kept("Q" + std::to_string(d));
 		del.push_back(x);
 	}
 	CHECK(ix.apply(tx(std::move(del)), {}).result == strata::verdict::accepted);
@@ -203,7 +205,7 @@ static void agreement_tests() {
 		for (int d = 0; d < 40; ++d) {
 			std::set<std::string> a, b;
 			for (int i = 0; i < 6; ++i) { a.insert("w" + std::to_string(rng() % 30)), b.insert("w" + std::to_string(rng() % 30)); }
-			std::vector<term_entry> ta, tb;
+			std::vector<owned_term> ta, tb;
 			for (const auto& t : a) { ta.push_back(term(t)); }
 			for (const auto& t : b) { tb.push_back(term(t, 1 + std::uint32_t(rng() % 3))); }
 			ops.push_back(add("Q" + std::to_string(base + d), {part(TITLE, std::move(ta), 6), part(BODY, std::move(tb), 8)}));

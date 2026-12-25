@@ -8,6 +8,7 @@
 //   3. The open succeeds; after reclaim() and a commit, every strata file on disk is named
 //      by a manifest on disk, and a storage budget's permit covers the bytes on disk.
 // PROSPECT_CRASH_POINTS sets how many crash points to cover per workload (default 400).
+#include "owned_document.hh"
 #include "text_field.hh"
 #include "prospect/index.hh"
 #include "faultlab/faultfs.h"
@@ -30,9 +31,9 @@ struct step {
 	std::size_t merge_to = 0;
 };
 
-static document make_doc(std::mt19937_64& r, const std::string& key) {
+static owned_document make_doc(std::mt19937_64& r, std::string_view key) {
 	static const char* words[] = {"the", "of", "lord", "rings", "garden", "eden", "time", "kids"};
-	document d;
+	owned_document d;
 	d.key = key;
 	std::set<std::string> used;
 	const std::size_t n = 1 + r() % 4;
@@ -40,7 +41,7 @@ static document make_doc(std::mt19937_64& r, const std::string& key) {
 	for (std::size_t i = 0; i < n; ++i) {
 		std::string w = words[r() % 8];
 		if (!used.insert(w).second) { continue; }
-		term_entry t{w, 1 + std::uint32_t(r() % 3), {}};
+		owned_term t{w, 1 + std::uint32_t(r() % 3), {}};
 		for (std::uint32_t k = 0; k < t.wdf; ++k) { t.positions.push_back(pos += 1 + std::uint32_t(r() % 3)); }
 		d.field().length += t.wdf;
 		d.field().terms.push_back(std::move(t));
@@ -71,12 +72,13 @@ static std::vector<step> workload(std::uint64_t seed, std::size_t steps) {
 			const std::size_t ops = 1 + r() % 3;
 			for (std::size_t k = 0; k < ops; ++k) {
 				operation o;
+				const auto copy = [&](const std::string& v) { return s.t.storage.copy(v); };
 				switch (r() % 6) {
-				case 0: o.type = operation::add; o.doc = make_doc(r, key()); break;
+				case 0: o.type = operation::add; o.doc = make_doc(r, key()).view(s.t.storage); break;
 				case 1:
-				case 2: o.type = operation::replace_key; o.key = key(); o.doc = make_doc(r, o.key); break;
-				case 3: o.type = operation::delete_key; o.key = key(); break;
-				case 4: o.type = operation::set_meta; o.meta_key = "m" + std::to_string(r() % 4); o.meta_value = std::string(300, 'v') + std::to_string(r()); break;
+				case 2: o.type = operation::replace_key; o.key = copy(key()); o.doc = make_doc(r, o.key).view(s.t.storage); break;
+				case 3: o.type = operation::delete_key; o.key = copy(key()); break;
+				case 4: o.type = operation::set_meta; o.meta_key = copy("m" + std::to_string(r() % 4)); o.meta_value = copy(std::string(300, 'v') + std::to_string(r())); break;
 				default: o.type = operation::delete_docid; o.docid = 1 + r() % 40; break;
 				}
 				s.t.ops.push_back(std::move(o));

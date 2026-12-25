@@ -110,7 +110,22 @@ int main(int argc, char** argv) {
 		for (std::size_t d = from; d < std::min(docs.size(), from + per); ++d) {
 			prospect::operation op;
 			op.type = prospect::operation::add;
-			for (const auto& p : docs[d]) { op.doc.field(strata::field_ref::declared(at[p.field])).terms.push_back({p.value, p.wdf, {}}); }
+			// The document's fields in first use, its terms views of `docs`, the arrays in t's storage.
+			std::vector<std::uint32_t> fields;
+			for (const auto& p : docs[d]) {
+				if (std::find(fields.begin(), fields.end(), at[p.field]) == fields.end()) { fields.push_back(at[p.field]); }
+			}
+			const auto parts = t.storage.take<prospect::inverted_plugin::field_part>(fields.size());
+			for (std::size_t i = 0; i < fields.size(); ++i) {
+				parts[i].field = strata::field_ref::declared(fields[i]);
+				const auto terms = t.storage.take<prospect::term_entry>(std::size_t(std::count_if(docs[d].begin(), docs[d].end(), [&](const auto& p) { return at[p.field] == fields[i]; })));
+				std::size_t n = 0;
+				for (const auto& p : docs[d]) {
+					if (at[p.field] == fields[i]) { terms[n++] = {p.value, p.wdf, {}}; }
+				}
+				parts[i].terms = terms;
+			}
+			op.doc.fields = parts;
 			op.doc.length = lengths[d];
 			t.ops.push_back(std::move(op));
 		}

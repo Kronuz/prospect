@@ -6,6 +6,7 @@
 //   3. Identity: any split of a document set into shards, segments and deletions answers exactly
 //      as one index holding the same documents at the interleaved docids.
 //   4. The visitor sees every live match exactly once.
+#include "owned_document.hh"
 #include "shards_fixture.hh"
 #include "text_field.hh"
 #include "prospect/index.hh"
@@ -521,13 +522,15 @@ struct named_index {
 		for (const auto& d : docs) {
 			prospect::operation op;
 			op.type = prospect::operation::add;
+			owned_document doc;
 			for (const auto& [name, terms] : d) {
-				auto& part = op.doc.field(ref(name));
+				auto& part = doc.field(ref(name));
 				for (const auto& [term, wdf] : terms) {
 					part.terms.push_back({term, wdf, {}});
 					part.length += wdf;
 				}
 			}
+			op.doc = doc.view(t.storage);
 			t.ops.push_back(std::move(op));
 		}
 		CHECK(ix->apply(t, {}).result == strata::verdict::accepted);

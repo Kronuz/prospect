@@ -8,6 +8,7 @@
 //     and the deleted fraction stay bounded against a fresh index of the same documents,
 //     and do not trend upward.
 // PROSPECT_CHURN_CYCLES sets the number of churn cycles (default 8).
+#include "owned_document.hh"
 #include "text_field.hh"
 #include "prospect/index.hh"
 #include "prospect/searcher.hh"
@@ -44,8 +45,8 @@ struct model_doc {
 };
 using model = std::map<std::string, model_doc>;
 
-static document make_doc(const std::string& key, const model_doc& m) {
-	document d;
+static owned_document make_doc(const std::string& key, const model_doc& m) {
+	owned_document d;
 	d.key = key;
 	std::uint32_t pos = 0;
 	for (const auto& w : m.words) {
@@ -81,7 +82,7 @@ static void put(prospect::index& ix, model& m, const std::string& key, const mod
 	o.key = key;
 	if (doc) {
 		o.type = operation::replace_key;
-		o.doc = make_doc(key, *doc);
+		o.doc = make_doc(key, *doc).view(t.storage);
 	} else {
 		o.type = operation::delete_key;
 	}

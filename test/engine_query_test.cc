@@ -8,6 +8,7 @@
 //   - The term table (P6-3) answers exactly as the path before it, which looked each term
 //     up twice per segment (once for its snapshot df, once for the scorer): the same hits,
 //     scores, and counts, bit for bit; and find_term plus complete_impacts is term().
+#include "owned_document.hh"
 #include "engine_query.hh"
 #include "text_field.hh"
 #include "prospect/index.hh"
@@ -36,13 +37,13 @@ using namespace prospect;
 static const std::array<char, 16> uuid = {'e', 'n', 'g', 'i', 'n', 'e', 'q', 'u', 'e', 'r', 'y', 't', 'e', 's', 't', '1'};
 static const char* vocab[] = {"a", "b", "c", "d", "e", "f", "rare"};
 
-static document random_doc(std::mt19937_64& r) {
-	document d;
+static owned_document random_doc(std::mt19937_64& r) {
+	owned_document d;
 	std::uint32_t pos = 0;
 	for (const char* w : vocab) {
 		const bool rare = std::string_view(w) == "rare";
 		if (r() % 100 >= (rare ? 3u : 35u)) { continue; }
-		term_entry t{w, 1 + std::uint32_t(r() % 3), {}};
+		owned_term t{w, 1 + std::uint32_t(r() % 3), {}};
 		for (std::uint32_t k = 0; k < t.wdf; ++k) { t.positions.push_back(pos += 1 + std::uint32_t(r() % 2)); }
 		d.field().length += t.wdf;
 		d.field().terms.push_back(std::move(t));
@@ -197,30 +198,30 @@ static void check_segment_independent(std::mt19937_64& r) {
 	index::options opts;
 	opts.auto_merge = false;
 	auto ix = prospect::index::create(io, opts, uuid);
-	std::vector<document> probes;
+	std::vector<owned_document> probes;
 	for (int i = 0; i < 200; ++i) {
-		document d;
+		owned_document d;
 		std::uint32_t pos = 0;
 		for (const char* w : words) {
-			term_entry t{w, 1 + std::uint32_t(r() % 9), {}};
+			owned_term t{w, 1 + std::uint32_t(r() % 9), {}};
 			for (std::uint32_t k = 0; k < t.wdf; ++k) { t.positions.push_back(++pos); }
 			d.field().length += t.wdf;
 			d.field().terms.push_back(std::move(t));
 		}
 		probes.push_back(std::move(d));
 	}
-	auto add = [&](const document& d) {
+	auto add = [&](const owned_document& d) {
 		transaction t;
 		t.fields = text_fields();
 		operation o;
-		o.doc = d;
+		o.doc = d.view(t.storage);
 		t.ops.push_back(o);
 		ix.apply(t, {});
 	};
 	for (int side = 0; side < 2; ++side) {
 		for (const auto& d : probes) { add(d); }
 		for (int i = 0; i < 300; ++i) {  // short fillers dense in one end of the vocabulary
-			document f;
+			owned_document f;
 			const char* w = words[side ? 5 - i % 3 : i % 3];
 			f.field().terms.push_back({w, 20, {}});
 			for (std::uint32_t k = 0; k < 20; ++k) { f.field().terms.back().positions.push_back(k + 1); }
@@ -251,7 +252,7 @@ static void check_interleaved(std::mt19937_64& r) {
 	index::options opts;
 	opts.auto_merge = false;
 	auto ix = prospect::index::create(io, opts, uuid);
-	std::vector<document> pool;
+	std::vector<owned_document> pool;
 	for (int i = 0; i < 40; ++i) { pool.push_back(random_doc(r)); }
 	for (std::size_t d = 0; d < 3000; ++d) {
 		transaction t;
@@ -259,7 +260,7 @@ static void check_interleaved(std::mt19937_64& r) {
 		operation o;
 		o.type = operation::replace_docid;
 		o.docid = 1 + r() % 6000;
-		o.doc = pool[r() % pool.size()];
+		o.doc = pool[r() % pool.size()].view(t.storage);
 		t.ops.push_back(o);
 		ix.apply(t, {});
 		if (d % 300 == 299) { ix.refresh(); }
@@ -302,8 +303,9 @@ int main() {
 		const std::size_t docs = 2000 + r() % 3000;
 		const bool deletes = round % 2 == 1;
 		std::vector<document> all;
+		strata::view_storage held;  // the bytes `all` views
 		for (std::size_t d = 0; d < docs; ++d) {
-			all.push_back(random_doc(r));
+			all.push_back(random_doc(r).view(held));
 			transaction t;
 			t.fields = text_fields();
 			operation o;

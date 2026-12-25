@@ -1,6 +1,7 @@
 // Fixtures pinning format 13's bytes and the index digest (format-13.md F22): every commit must
 // reproduce them exactly. Regenerate only for an intended format change:
 // PROSPECT_WRITE_FIXTURES=1 fixtures_test.
+#include "owned_document.hh"
 #include "text_field.hh"
 #include "prospect/index.hh"
 #include "prospect/merge.hh"
@@ -200,7 +201,7 @@ int main() {
 		const std::array<char, 16> uuid = {'f', 'i', 'x', 't', 'u', 'r', 'e', 's', 'd', 'i', 'g', 'e', 's', 't', '0', '1'};
 		auto ix = index::create(io, o, uuid);
 		auto doc = [](std::uint32_t d) {
-			document x;
+			owned_document x;
 			for (std::uint32_t k = 0; k < 5; ++k) {
 				if ((d + k) % 3 == 0) { continue; }
 				x.field().terms.push_back({words[k], 1 + (d + k) % 3, {}});
@@ -216,20 +217,20 @@ int main() {
 			t.fields = text_fields();
 			operation op;
 			op.type = operation::replace_key;  // an upsert: the first of a key adds, later ones replace
-			op.key = "Q" + std::to_string(d % 50);
-			op.doc = doc(d);
+			op.doc = doc(d).view(t.storage);
+			op.key = op.doc.key;
 			t.ops.push_back(op);
 			if (d % 10 == 9) {
 				operation del;
 				del.type = operation::delete_key;
-				del.key = "Q" + std::to_string((d * 7) % 50);
+				del.key = t.storage.copy("Q" + std::to_string((d * 7) % 50));
 				t.ops.push_back(del);
 			}
 			if (d % 25 == 0) {
 				operation m;
 				m.type = operation::set_meta;
-				m.meta_key = "m" + std::to_string(d);
-				m.meta_value = std::to_string(d * d);
+				m.meta_key = t.storage.copy("m" + std::to_string(d));
+				m.meta_value = t.storage.copy(std::to_string(d * d));
 				t.ops.push_back(m);
 			}
 			ix.apply(t, {});
@@ -249,10 +250,11 @@ int main() {
 			t.fields = text_fields();
 			operation op;
 			op.type = operation::replace_key;
-			op.key = "Q" + std::to_string(d % 50);
-			op.doc = doc(d);
-			if (d % 3) { op.doc.values.push_back({1, "g" + std::to_string(d % 4)}); }
-			if (d % 7 == 0) { op.doc.values.push_back({9, std::string(d, 'z')}); }
+			owned_document x = doc(d);
+			if (d % 3) { x.values.push_back({1, "g" + std::to_string(d % 4)}); }
+			if (d % 7 == 0) { x.values.push_back({9, std::string(d, 'z')}); }
+			op.doc = x.view(t.storage);
+			op.key = op.doc.key;
 			t.ops.push_back(op);
 			vx.apply(t, {});
 		}
@@ -319,10 +321,12 @@ int main() {
 			for (int i = 0; i < 6; ++i) {
 				prospect::operation op;
 				op.type = prospect::operation::add;
-				op.doc.key = "Q" + std::to_string(s * 6 + i);
-				op.doc.field().terms.push_back({words[i % 5], 1, {1}});
-				op.doc.length = 1;
-				op.doc.stored = "body " + std::to_string(s * 6 + i);
+				owned_document d;
+				d.key = "Q" + std::to_string(s * 6 + i);
+				d.field().terms.push_back({words[i % 5], 1, {1}});
+				d.length = 1;
+				d.stored = "body " + std::to_string(s * 6 + i);
+				op.doc = d.view(t.storage);
 				t.ops.push_back(op);
 			}
 			ix.apply(t, {});

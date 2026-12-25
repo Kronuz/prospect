@@ -4,6 +4,7 @@
 // values and drop the deleted ones' (a merge is the same bytes as one flush of the live
 // documents); the digest does not depend on segmentation; stage 1 and the writer refuse what
 // the limits name; damaged directories and columns fence as corrupt_segment.
+#include "owned_document.hh"
 #include "text_field.hh"
 #include "prospect/check.hh"
 #include "prospect/index.hh"
@@ -56,8 +57,8 @@ static model_values random_values(std::mt19937_64& r) {
 	return m;
 }
 
-static std::vector<slot_value> as_part(const model_values& m) {
-	std::vector<slot_value> out;
+static std::vector<owned_value> as_part(const model_values& m) {
+	std::vector<owned_value> out;
 	for (const auto& [slot, bytes] : m) { out.push_back({slot, bytes}); }
 	return out;
 }
@@ -238,7 +239,8 @@ int main() {
 		// Values handed to it are refused, not dropped.
 		bool threw = false;
 		try {
-			values_plugin::refuse({{slot_value{3, "v"}}}, false);
+			const slot_value v{3, "v"};
+			values_plugin::refuse({std::span(&v, 1)}, false);
 		} catch (const std::invalid_argument&) {
 			threw = true;
 		}
@@ -248,27 +250,31 @@ int main() {
 	// --- Stage 1 and the builder's limits ----------------------------------------------------
 	{
 		const strata::validate_context vc{};
-		values_plugin::part p;
-		CHECK(values_plugin::validate(vc, p));
+		const auto valid = [&](const owned_document& d) {
+			strata::view_storage s;
+			return values_plugin::validate(vc, d.view(s));
+		};
+		owned_document p;
+		CHECK(valid(p));
 		p.set(5, "b");
 		p.set(2, "a");
 		p.set(5, "c");  // replaces
 		CHECK(p.values.size() == 2 && p.values[0].slot == 2 && p.values[1].slot == 5 && p.values[1].bytes == "c");
-		CHECK(values_plugin::validate(vc, p));
+		CHECK(valid(p));
 		p.values.push_back({5, "dup"});
-		CHECK(!values_plugin::validate(vc, p));
+		CHECK(!valid(p));
 		p.values.back().slot = 4;  // out of order
-		CHECK(!values_plugin::validate(vc, p));
+		CHECK(!valid(p));
 		p.values.back().slot = values_format::reserved_slot;
-		CHECK(!values_plugin::validate(vc, p));
-		values_plugin::part big;
+		CHECK(!valid(p));
+		owned_document big;
 		big.set(1, std::string(values_format::max_value_bytes, 'x'));
-		CHECK(values_plugin::validate(vc, big));
+		CHECK(valid(big));
 		big.set(2, "y");  // together past the limit
-		CHECK(!values_plugin::validate(vc, big));
+		CHECK(!valid(big));
 		big.values.pop_back();
 		big.values[0].bytes.push_back('x');
-		CHECK(!values_plugin::validate(vc, big));
+		CHECK(!valid(big));
 		// The builder's own contract.
 		values_builder b;
 		const ordinal_t a = b.begin(), c = b.begin();
@@ -302,15 +308,15 @@ int main() {
 			std::uint64_t version;
 		};
 		std::map<std::uint64_t, live> model;
-		auto make = [&](const std::string& key, model_values& m) {
-			document d;
+		auto make = [&](const std::string& key, model_values& m, strata::view_storage& s) {
+			owned_document d;
 			d.key = key;
 			m = r() % 6 ? random_values(r) : model_values{};
 			d.values = as_part(m);
 			d.field().terms.push_back({"t" + std::to_string(r() % 5), 1, {1}});
 			d.length = 1;
 			if (r() % 3 == 0) { d.stored = std::string(r() % 300, 's'); }
-			return d;
+			return d.view(s);
 		};
 		for (int i = 0; i < 2500; ++i) {
 			transaction t;
@@ -322,13 +328,13 @@ int main() {
 			if (kind < 6) {
 				o.type = operation::replace_key;
 				o.key = key;
-				o.doc = make(key, values);
+				o.doc = make(key, values, t.storage);
 			} else if (kind < 7) {
 				o.type = operation::delete_key;
 				o.key = key;
 			} else if (kind < 9) {
 				o.type = operation::add;
-				o.doc = make("", values);
+				o.doc = make("", values, t.storage);
 			} else {
 				o.type = operation::delete_docid;
 				o.docid = 1 + r() % (ix.last_docid() + 1);

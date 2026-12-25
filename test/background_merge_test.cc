@@ -5,6 +5,7 @@
 // merges run; the rate limit; merges that never wait for indexing-budget room; ENOSPC
 // discarding a merge, EIO fencing, and a damaged source left for heal(); merge outputs
 // published in id order; and the merge build's cancellation points.
+#include "owned_document.hh"
 #include "text_field.hh"
 #include "prospect/index.hh"
 #include "faultlab/faultfs.h"
@@ -35,8 +36,8 @@ using clock_type = std::chrono::steady_clock;
 
 static const std::array<char, 16> uuid = {'s', 't', 'r', 'a', 't', 'a', '-', 't', 'e', 's', 't', '-', 'u', 'u', 'i', 'd'};
 
-static document doc(const std::string& key, const std::string& body) {
-	document d;
+static owned_document doc(const std::string& key, const std::string& body) {
+	owned_document d;
 	d.key = key;
 	d.field().terms.push_back({body, 1, {1}});
 	d.length = 1;
@@ -46,14 +47,14 @@ static document doc(const std::string& key, const std::string& body) {
 static operation replace(const std::string& key, const std::string& body) {
 	operation o;
 	o.type = operation::replace_key;
-	o.key = key;
-	o.doc = doc(key, body);
+	o.key = kept(key);
+	o.doc = kept(doc(key, body));
 	return o;
 }
 static operation erase(const std::string& key) {
 	operation o;
 	o.type = operation::delete_key;
-	o.key = key;
+	o.key = kept(key);
 	return o;
 }
 static transaction tx(std::vector<operation> ops) {
@@ -133,8 +134,9 @@ static void fill(prospect::index& ix, int segments, int docs, std::size_t bytes,
 	for (int s = 0; s < segments; ++s) {
 		for (int d = 0; d < docs; ++d) {
 			operation o = replace("Q" + std::to_string(n++), "body");
-			o.doc.stored.resize(bytes);
-			for (auto& c : o.doc.stored) { c = char(r()); }
+			std::string stored(bytes, '\0');
+			for (auto& c : stored) { c = char(r()); }
+			o.doc.stored = kept(stored);
 			CHECK(ix.apply(tx({o}), {}).result == verdict::accepted);
 		}
 		ix.refresh();
